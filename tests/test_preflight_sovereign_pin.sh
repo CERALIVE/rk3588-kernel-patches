@@ -117,6 +117,12 @@ run_case() {
 			cat "${tmp}/${name}.out" >&2
 			return 1
 		fi
+		if ! grep -q '^PREFLIGHT FAIL .*not verified; retry the source lookup$' "${tmp}/${name}.out" ||
+			grep -Fq 'pin needs repair' "${tmp}/${name}.out"; then
+			printf 'FAIL %s: timeout must advise retrying the lookup, not repairing the pin\n' "${name}" >&2
+			cat "${tmp}/${name}.out" >&2
+			return 1
+		fi
 		;;
 	unreachable)
 		expected_calls=3
@@ -148,6 +154,11 @@ run_case inconsistent-patchdir 1 ok '' patch/kernel/archive/rockchip64-7.3
 run_case unresolvable-commit 1 unresolvable '' '' no-drift pinned-revision 'v7.2 resolves to <missing>'
 run_case wrong-commit 1 ok deadbeefdeadbeefdeadbeefdeadbeefdeadbeef '' no-drift pinned-revision \
 	'v7.2 resolves to 8d3ae59288f1e7d58d76558a6ee96d533bc5019f from https://example.invalid/linux.git, expected deadbeefdeadbeefdeadbeefdeadbeefdeadbeef'
+grep -q '^PREFLIGHT FAIL .*pin needs repair$' "${tmp}/wrong-commit.out" || {
+	echo 'FAIL wrong-commit: verified mismatch must advise repairing the pin' >&2
+	cat "${tmp}/wrong-commit.out" >&2
+	exit 1
+}
 
 failures=0
 run_case unreachable-source 1 unreachable '' '' no-drift pinned-revision \

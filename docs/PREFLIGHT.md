@@ -18,10 +18,10 @@ comparison is informational on every trigger. Armbian may move `edge`,
 ## What blocks preflight
 
 CeraLive's kernel version is a sovereign, hardware-validated decision. The
-preflight fails only when the local pin is broken: `KERNEL_TAG`,
-`KERNEL_COMMIT`, and `KERNEL_PATCHDIR` disagree; the pinned commit cannot be
-resolved from `KERNELSOURCE`; or the separate `scripts/apply.sh` gate cannot
-verify and apply the patch series to that pinned commit. Armbian mapping
+preflight fails if the local pin is invalid, the tag is missing or resolves to
+a different commit, or `KERNELSOURCE` cannot be reached to verify the pin.
+The separate `scripts/apply.sh` gate verifies and applies the patch series
+to the pinned commit. Armbian mapping
 fetches, alias changes, missing branch arms, and board-menu differences are
 printed as `info` and never change the exit status.
 
@@ -32,6 +32,7 @@ connection fails the run in about a minute instead of waiting on Git's own
 transport timeout. Set `PREFLIGHT_RETRY_DELAY` to override the backoff (`0`
 disables it for tests). If all attempts fail, preflight prints Git's stderr and
 reports that the remote could not be reached, naming the per-attempt deadline.
+If the lookup is the only failure, retry it rather than changing an unverified pin.
 A reachable remote without the tag still reports `<tag> resolves to <missing>`;
 a different commit still reports the mismatch.
 

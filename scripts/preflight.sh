@@ -15,6 +15,7 @@ ROOT="$(cd "${HERE}/.." && pwd)"
 source "${ROOT}/kernel-pin.env"
 
 status=0
+failure_summary="CeraLive sovereign kernel pin needs repair"
 fail() {
 	echo "  FAIL $*" >&2
 	status=1
@@ -70,6 +71,9 @@ if [[ -n "${KERNELSOURCE:-}" && "${KERNEL_COMMIT:-}" =~ ^[0-9a-f]{40}$ && -n "${
 		fi
 	else
 		[[ ! -s "${lookup_error}" ]] || cat "${lookup_error}" >&2
+		if (( status == 0 )); then
+			failure_summary="CeraLive sovereign kernel pin not verified; retry the source lookup"
+		fi
 		fail "kernel source remote could not be reached (unreachable) within ${lookup_timeout}s per attempt after ${lookup_attempts} attempts: ${KERNELSOURCE}"
 	fi
 	rm -f "${lookup_error}"
@@ -127,6 +131,6 @@ echo
 if (( status == 0 )); then
 	echo "PREFLIGHT OK — CeraLive sovereign kernel pin is internally consistent"
 else
-	echo "PREFLIGHT FAIL — CeraLive sovereign kernel pin needs repair" >&2
+	echo "PREFLIGHT FAIL — ${failure_summary}" >&2
 fi
 exit "${status}"
