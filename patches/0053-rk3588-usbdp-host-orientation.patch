@@ -6,7 +6,10 @@ Subject: [PATCH 53/53] usb: dwc3: apply RK3588 Type-C lane changes before host s
 TCPM reports orientation before requesting host mode. On v7.2 the
 USBDP switch changes lane selectors in RAM but only PHY init writes
 the PMA. Consume a pending map between gadget exit and xHCI probe.
-Keep clocks held, isolate PIPE and leave active displays alone.
+Pulse PIPE on matching host transitions even if the provider skips
+init. Release clocks after failed restart and refuse DP until a
+protected retry or USB exit. Gadget entry does not consume flips;
+a normal gadget can inherit the last reversed host map.
 
 First-party host-only implementation informed by Sebastian Reichel's
 Collabora work (4d8349799c4b, cf3aa34e6f07, usb-next 23223c5c41b0
@@ -31,15 +34,16 @@ to whoever actually submits it.
 diff --git a/drivers/phy/rockchip/phy-rockchip-usbdp.c b/drivers/phy/rockchip/phy-rockchip-usbdp.c
 --- a/drivers/phy/rockchip/phy-rockchip-usbdp.c
 +++ b/drivers/phy/rockchip/phy-rockchip-usbdp.c
-@@ -170,6 +170,7 @@ struct rk_udphy {
+@@ -170,6 +170,8 @@ struct rk_udphy {
  
  	/* PHY status management */
  	bool flip;
 +	bool usb_mux_pending;
++	bool usb_restart_failed; /* USB client still bound, no PHY clock held */
  	bool mode_change;
  	u8 mode;
  	u8 status;
-@@ -487,10 +488,10 @@
+@@ -487,10 +489,10 @@
 -static void rk_udphy_u3_port_disable(struct rk_udphy *udphy, u8 disable)
 +static int rk_udphy_u3_port_disable(struct rk_udphy *udphy, u8 disable)
  {
@@ -52,7 +56,7 @@ diff --git a/drivers/phy/rockchip/phy-rockchip-usbdp.c b/drivers/phy/rockchip/ph
  }
  
  static void rk_udphy_usb_bvalid_enable(struct rk_udphy *udphy, u8 enable)
-@@ -665,6 +666,10 @@ static int rk_udphy_orien_sw_set(struct typec_switch_dev *sw,
+@@ -665,6 +667,10 @@ static int rk_udphy_orien_sw_set(struct typec_switch_dev *sw,
  		goto unlock_ret;
  	}
  
@@ -63,7 +67,7 @@ diff --git a/drivers/phy/rockchip/phy-rockchip-usbdp.c b/drivers/phy/rockchip/ph
  	udphy->flip = orien == TYPEC_ORIENTATION_REVERSE;
  	rk_udphy_set_typec_default_mapping(udphy);
  	rk_udphy_usb_bvalid_enable(udphy, true);
-@@ -811,13 +816,15 @@ static int rk_udphy_init(struct rk_udphy *udphy)
+@@ -811,13 +817,15 @@ static int rk_udphy_init(struct rk_udphy *udphy)
  	}
  
  	/* Step 3: configure lane mux */
@@ -80,7 +84,7 @@ diff --git a/drivers/phy/rockchip/phy-rockchip-usbdp.c b/drivers/phy/rockchip/ph
  
  	/* Step 4: deassert init rstn and wait for 200ns from datasheet */
  	if (udphy->mode & UDPHY_MODE_USB)
-@@ -842,6 +849,7 @@ static int rk_udphy_init(struct rk_udphy *udphy)
+@@ -842,6 +850,7 @@ static int rk_udphy_init(struct rk_udphy *udphy)
  	if (ret)
  		goto assert_resets;
  
@@ -88,7 +92,50 @@ diff --git a/drivers/phy/rockchip/phy-rockchip-usbdp.c b/drivers/phy/rockchip/ph
  	return 0;
  
  assert_resets:
-@@ -1334,9 +1342,39 @@ static int rk_udphy_usb3_phy_exit(struct phy *phy)
+@@ -993,6 +1002,10 @@ static int rk_udphy_power_on(struct rk_udphy *udphy, u8 mode)
+ {
+ 	int ret;
+ 
++	/* Only DWC3 can protect a restart while the USB client is bound. */
++	if (udphy->usb_restart_failed)
++		return -EIO;
++
+ 	if (!(udphy->mode & mode)) {
+ 		dev_info(udphy->dev, "mode 0x%02x is not support\n", mode);
+ 		return 0;
+@@ -1097,6 +1110,7 @@ static int rk_udphy_dp_phy_power_off(struct phy *phy)
+ 
+ 	mutex_lock(&udphy->mutex);
+-	rk_udphy_dplane_enable(udphy, 0);
++	if (!udphy->usb_restart_failed)
++		rk_udphy_dplane_enable(udphy, 0);
+ 	rk_udphy_power_off(udphy, UDPHY_MODE_DP);
+ 	mutex_unlock(&udphy->mutex);
+ 
+@@ -1200,6 +1214,10 @@ static int rk_udphy_dp_phy_configure(struct phy *phy,
+ 	u32 i, val, lane;
+ 	int ret;
+ 
++	guard(mutex)(&udphy->mutex);
++	if (udphy->usb_restart_failed)
++		return -EIO;
++
+ 	if (dp->set_rate) {
+ 		ret = rk_udphy_dp_phy_verify_link_rate(udphy, dp);
+ 		if (ret)
+@@ -1323,6 +1341,11 @@ static int rk_udphy_usb3_phy_exit(struct phy *phy)
+ 	struct rk_udphy *udphy = phy_get_drvdata(phy);
+ 
+ 	mutex_lock(&udphy->mutex);
++	if (udphy->usb_restart_failed) {
++		/* The failed restart already released the sole clock reference. */
++		udphy->usb_restart_failed = false;
++		goto unlock;
++	}
+ 	/* DP only or high-speed */
+ 	if (!(udphy->mode & UDPHY_MODE_USB) || udphy->hs)
+ 		goto unlock;
+@@ -1334,9 +1357,57 @@ static int rk_udphy_usb3_phy_exit(struct phy *phy)
  	return 0;
  }
  
@@ -100,24 +147,42 @@ diff --git a/drivers/phy/rockchip/phy-rockchip-usbdp.c b/drivers/phy/rockchip/ph
 +
 +	guard(mutex)(&udphy->mutex);
 +
-+	/* Never reset a shared display or touch an unpowered PHY. */
++	/* Only retry an unpowered PHY if this USB client lost its clock. */
 +	if (!udphy->sw || udphy->hs || !udphy->usb_mux_pending ||
-+	    udphy->status != UDPHY_MODE_USB || udphy->mode != UDPHY_MODE_DP_USB)
++	    udphy->mode != UDPHY_MODE_DP_USB ||
++	    (!udphy->usb_restart_failed && udphy->status != UDPHY_MODE_USB))
 +		return 0;
 +
-+	/* Route PIPE to UTMI while the PLL is down. Keep the clocks held. */
++	/* Route PIPE to UTMI while the PLL is down. */
 +	ret = rk_udphy_u3_port_disable(udphy, true);
 +	if (ret)
 +		return ret;
 +	udelay(10);
 +
-+	ret = rk_udphy_init(udphy);
-+	if (ret)
-+		return ret;
++	/* setup() owns its own error unwind; init() borrows our clocks. */
++	if (udphy->usb_restart_failed) {
++		ret = rk_udphy_setup(udphy);
++		if (ret)
++			return ret;
++	} else {
++		ret = rk_udphy_init(udphy);
++		if (ret)
++			goto failed;
++	}
 +
 +	ret = rk_udphy_u3_port_disable(udphy, false);
 +	if (ret)
-+		udphy->usb_mux_pending = true;
++		goto failed;
++	udphy->status = UDPHY_MODE_USB;
++	udphy->usb_restart_failed = false;
++	udphy->mode_change = false;
++	return 0;
++
++failed:
++	rk_udphy_disable(udphy);
++	udphy->status = UDPHY_MODE_NONE;
++	udphy->usb_restart_failed = true;
++	udphy->usb_mux_pending = true;
 +	return ret;
 +}
 +

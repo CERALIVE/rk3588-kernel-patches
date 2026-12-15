@@ -228,11 +228,14 @@ Last checked: 2026-12-15. Unlike `0052`, this targets an already detected
 sink. TCPM sets orientation before requesting the USB role. On v7.2 the
 switch changes software selectors, but only PHY initialization programs
 PMA. `0053` uses the existing DWC3 role worker and generic PHY reset API.
-The old role has exited and xHCI is not yet registered. DWC3 isolates PIPE;
-the provider reroutes the clock to UTMI and reinitializes with clocks held
-only for a pending switch on a running, unshared USB PHY. Failed initialization
-leaves the fallback clock selected for USB2 and the request available for a
-later host transition. No timer, DT change, new driver or Kconfig exclusion.
+The old role has exited and xHCI is not yet registered. Matching DWC3 host
+transitions pulse PHYSOFTRST even when the provider skips initialization
+(unchanged mapping, high-speed only or shared display). On a pending switch
+the unshared USB provider selects UTMI before restarting. If restart or
+port restoration fails, it releases its clock, clears powered status and
+blocks DP power-on and configuration. A later protected host entry retries
+with a fresh clock reference. Final USB exit clears the failure without a
+second release. No timer, DT change, new driver or Kconfig exclusion.
 
 This is an independent implementation, not a backport. Credit to Sebastian
 Reichel (Collabora) for identifying the runtime mux and reset requirements.
@@ -241,6 +244,13 @@ flag but not the runtime update. `next-20261215` (`25e3826fd0e2`) has the
 reset hooks but not that update. The Collabora `sre/usbdp-rework` prototype
 `2391da40eb39` is not a maintainer merge. No upstream review or test tags
 apply to `0053`.
+
+[Collabora's table](https://gitlab.collabora.com/hardware-enablement/rockchip-3588/notes-for-rockchip-3588/-/blob/81e31903875a3e12bea70d32e975d38cd9835538/mainline-status.md)
+lists parts 1 and 2 in 7.4-rc1, part 3 (DWC3 v19) under merged for
+7.5-rc1, and part 4 under pending at v17. The latter link lags v18.
+The 7.5 entry is a target: v19 reached usb-next, not the checked mainline.
+The separate DP AltMode v13 bridge posting is not the orientation fix.
+Replace `0053` rather than stacking it with a future runtime mux backport.
 
 | Candidate | Decision | Reason |
 |---|---|---|
@@ -253,8 +263,12 @@ apply to `0053`.
 **Limits and tests.** `scripts/apply.sh` runs `tests/usbdp_host.py` against
 the applied callbacks with simulated registers. This is not a kernel build.
 No reset is requested by the switch itself, on gadget entry, or for a replug
-coalesced into the same host role. No support for changing active DP routing
-is claimed. Check these cases separately before release.
+coalesced into the same host role. After a reversed host (`0x30`), detach
+can already have selected peripheral mode before a normal gadget attach.
+The request for `0xc0` then stays pending and gadget SuperSpeed can fail.
+After a failed restart, gadget entry also leaves USB3 unavailable. No
+support for changing active DP routing is claimed. Check these cases
+separately before release.
 
 **Board test (not run).** First compare powered PMA `0x0288 & 0xf0` before
 and after an ordinary flip. Expect `0xc0` normal and `0x30` reversed after

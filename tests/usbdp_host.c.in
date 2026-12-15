@@ -3,25 +3,90 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
+#include <errno.h>
 
 typedef uint32_t u32;
+typedef uint8_t u8;
 enum typec_orientation { TYPEC_ORIENTATION_NONE, TYPEC_ORIENTATION_NORMAL,
 			 TYPEC_ORIENTATION_REVERSE };
-enum { UDPHY_MODE_USB = 1, UDPHY_MODE_DP = 2, UDPHY_MODE_DP_USB = 3 };
+enum { UDPHY_MODE_NONE, UDPHY_MODE_USB, UDPHY_MODE_DP, UDPHY_MODE_DP_USB };
 enum { PHY_LANE_MUX_USB, PHY_LANE_MUX_DP };
 enum { PHY_AUX_DP_DATA_POL_NORMAL, PHY_AUX_DP_DATA_POL_INVERT };
 struct device { struct device *parent; const char *of_node; };
+struct rk_udphy_grf_reg { bool port; };
+struct rk_udphy_cfg {
+	struct { struct rk_udphy_grf_reg usb3otg0_cfg, usb3otg1_cfg, rx_lfps, low_pwrn; } grfcfg;
+};
 struct rk_udphy {
 	const struct rk_udphy_cfg *cfgs;
+	bool usb_restart_failed, mode_change, mutex;
+	int id;
 	bool usb_mux_pending, hs, flip, sw;
 	int mode, status, dp_lane_sel[4], lane_mux_sel[4];
 	int dp_aux_dout_sel, dp_aux_din_sel;
 };
-struct phy { struct device dev; struct rk_udphy *data; };
-struct dwc3 { struct device *dev; struct phy *usb3_generic_phy[1]; int num_usb3_ports; };
+struct phy;
+struct phy_ops { int (*init)(struct phy *), (*exit)(struct phy *), (*reset)(struct phy *); void *owner; };
+struct phy { struct device dev; struct rk_udphy *data; const struct phy_ops *ops; bool mutex; };
+struct dwc3 {
+	struct device *dev;
+	struct phy *usb3_generic_phy[1];
+	int num_usb3_ports, num_usb2_ports;
+	u32 current_dr_role, desired_dr_role, desired_otg_role;
+	bool mutex, edev, usb2_phy, dis_split_quirk;
+};
+struct work_struct { struct dwc3 *dwc; };
 struct typec_switch_dev { struct rk_udphy *data; };
 static bool isolated, locked, fail_write, fail_lock;
+static bool fail_enable, fail_clock, apb, live, restarting;
+static int clocks, pulses, pm_refs;
 static unsigned int pma, pipe_reg, starts, errors;
+#define THIS_MODULE NULL
+#define BIT(n) (1U << (n))
+#define EPROBE_DEFER 517
+#define ENOTSUPP 524
+#define CMN_DP_CMN_RSTN 4
+#define CMN_ANA_LCPLL_DONE_OFFSET 0x350
+#define CMN_ANA_LCPLL_AFC_DONE 64
+#define CMN_ANA_LCPLL_LOCK_DONE 128
+#define TRSV_LN0_MON_RX_CDR_DONE_OFFSET 0xb84
+#define TRSV_LN2_MON_RX_CDR_DONE_OFFSET 0x1b84
+#define TRSV_LN0_MON_RX_CDR_LOCK_DONE 1
+#define TRSV_LN2_MON_RX_CDR_LOCK_DONE 1
+#define regmap_read_poll_timeout(map, addr, val, cond, ...) \
+	((val) = (addr) == 0x350 ? (fail_lock ? 0 : 0xc0) : 1, (cond) ? 0 : -ETIMEDOUT)
+#define phy_pm_runtime_get_sync(p) (++pm_refs)
+#define phy_pm_runtime_put(p) (--pm_refs)
+#define clk_bulk_prepare_enable(...) (fail_clock ? -EIO : (++clocks, 0))
+#define clk_bulk_disable_unprepare(...) do { assert(clocks == 1); clocks--; } while (0)
+#define phy_set_bus_width(...) ((void)0)
+#define rk_udphy_dplane_select(u) assert(apb && clocks == 1)
+#define dev_info(...) ((void)0)
+#define DWC3_GCTL_PRTCAP_HOST 1
+#define DWC3_GCTL_PRTCAP_DEVICE 2
+#define DWC3_GCTL_PRTCAP_OTG 3
+#define DWC3_OTG_ROLE_IDLE 0
+#define DWC3_GCTL_CORESOFTRESET 1
+#define DWC3_GUCTL3_SPLITDISABLE 1
+#define DWC3_IP_IS(...) false
+#define DWC3_VER_IS_PRIOR(...) false
+#define work_to_dwc(w) ((w)->dwc)
+#define dwc3_set_prtcap(d, mode, ...) ((d)->current_dr_role = (mode))
+#define dwc3_otg_update(...) assert(false)
+#define dwc3_otg_exit(...) assert(false)
+#define dwc3_otg_init(...) assert(false)
+#define dwc3_event_buffers_setup(...) ((void)0)
+#define dwc3_event_buffers_cleanup(...) ((void)0)
+#define dwc3_core_soft_reset(...) assert(!live)
+#define dwc3_gadget_exit(...) do { assert(live); live = false; } while (0)
+#define dwc3_host_exit(...) dwc3_gadget_exit()
+#define dwc3_host_init(...) (assert(!live && pipe_reg == 0x48), live = true, 0)
+#define dwc3_gadget_init(...) dwc3_host_init()
+#define pm_runtime_get_sync(...) (++pm_refs)
+#define pm_runtime_put_autosuspend(...) (--pm_refs)
+#define phy_set_mode(...) ((void)0)
+#define otg_set_vbus(...) ((void)0)
+#define msleep(...) ((void)0)
 #define DWC3_GUSB3PIPECTL_PHYSOFTRST (1U << 31)
 #define CMN_LANE_MUX_AND_EN_OFFSET 0x288
 #define CMN_DP_LANE_MUX_N(n) (1U << ((n) + 4))
@@ -32,31 +97,32 @@ static unsigned int pma, pipe_reg, starts, errors;
 #define FIELD_PREP(mask, val) ((val) << __builtin_ctz(mask))
 #define typec_switch_get_drvdata(s) ((s)->data)
 #define phy_get_drvdata(p) ((p)->data)
-#define phy_reset(p) rk_udphy_usb3_reset(p)
 #define of_device_is_compatible(n, s) (!strcmp(n, s))
 #define device_property_present(d, p) true
 #define spin_lock_irqsave(l, f) do { (f) = 0; locked = true; } while (0)
 #define spin_unlock_irqrestore(l, f) do { (void)(f); locked = false; } while (0)
 #define dwc3_readl(d, r) pipe_reg
-#define dwc3_writel(d, r, v) (pipe_reg = (v))
+#define dwc3_writel(d, r, v) do { assert(!live && locked); pipe_reg = (v); \
+	if (pipe_reg & DWC3_GUSB3PIPECTL_PHYSOFTRST) pulses++; } while (0)
 #define dev_err(...) (++errors)
-#define guard(t) ignore_lock
-#define ignore_lock(x) ((void)0)
-#define mutex_lock(x) ((void)0)
-#define mutex_unlock(x) ((void)0)
+#define mutex_lock(x) do { assert(!locked && !*(x)); *(x) = true; } while (0)
+#define mutex_unlock(x) do { assert(*(x)); *(x) = false; } while (0)
+static void release(bool **m) { mutex_unlock(*m); }
+#define guard(t) take_lock
+#define take_lock(x) bool *held __attribute__((cleanup(release))) = (x); mutex_lock(held)
 #define gpiod_set_value_cansleep(...) ((void)0)
 #define rk_udphy_usb_bvalid_enable(...) ((void)0)
-#define rk_udphy_grfreg_write(...) ((void)cfg)
-#define rk_udphy_reset_deassert(...) ((void)0)
+#define rk_udphy_grfreg_write(base, reg, en) grf(reg, en)
+#define rk_udphy_reset_deassert(u, id) do { if (!strcmp(id, "pma_apb")) apb = true; } while (0)
 #define regmap_multi_reg_write(...) 0
 #define rk_udphy_refclk_set(u) 0
-#define rk_udphy_status_check(u) (fail_lock ? -2 : 0)
 #define usleep_range(...) ((void)0)
 #define udelay(...) ((void)0)
 #define regmap_update_bits(map, addr, mask, v) update(addr, mask, v)
 
 static int update(unsigned int addr, unsigned int mask, unsigned int v)
 {
+	assert(apb && clocks == 1);
 	if (addr == 0x288) {
 		if (fail_write)
 			return -1;
@@ -65,59 +131,125 @@ static int update(unsigned int addr, unsigned int mask, unsigned int v)
 	return 0;
 }
 
-static int rk_udphy_u3_port_disable(struct rk_udphy *u, bool disable)
+static int grf(const struct rk_udphy_grf_reg *reg, bool disable)
 {
-	assert(!locked && (pipe_reg & DWC3_GUSB3PIPECTL_PHYSOFTRST));
+	if (!reg->port)
+		return 0;
+	assert(!locked);
+	if (disable)
+		assert(pipe_reg & DWC3_GUSB3PIPECTL_PHYSOFTRST);
+	if (!disable && fail_enable)
+		return -EIO;
 	isolated = disable;
 	return 0;
 }
 
 static void rk_udphy_reset_assert_all(struct rk_udphy *u)
 {
-	assert(isolated && !locked);
-	starts++;
+	assert(!locked && u->mutex);
+	if (restarting)
+		assert(isolated && !live && (pipe_reg & DWC3_GUSB3PIPECTL_PHYSOFTRST));
+	apb = false;
+	if (clocks)
+		starts++;
 }
 
 /* CALLBACKS */
 
+static void role(struct dwc3 *dwc, u32 target)
+{
+	struct work_struct work = { dwc };
+	struct phy *phy = dwc->usb3_generic_phy[0];
+
+	restarting = target == DWC3_GCTL_PRTCAP_HOST;
+	dwc->desired_dr_role = target;
+	__dwc3_set_mode(&work);
+	restarting = false;
+	assert(!pm_refs && !locked && !dwc->mutex && !phy->mutex && !phy->data->mutex);
+	assert(dwc->current_dr_role == target && live && pipe_reg == 0x48);
+}
+
+static void host(struct dwc3 *dwc)
+{
+	role(dwc, DWC3_GCTL_PRTCAP_DEVICE);
+	role(dwc, DWC3_GCTL_PRTCAP_HOST);
+}
+
 int main(void)
 {
-	struct rk_udphy u = { .sw = true, .status = UDPHY_MODE_USB, .mode = UDPHY_MODE_USB };
+	const struct rk_udphy_cfg cfg = { .grfcfg.usb3otg0_cfg.port = true };
+	struct rk_udphy u = { .sw = true, .mode = UDPHY_MODE_USB, .cfgs = &cfg };
 	struct typec_switch_dev sw = { &u };
 	struct device controller = { .of_node = "rockchip,rk3588-dwc3" };
 	struct device provider = { .of_node = "rockchip,rk3588-usbdp-phy" };
-	struct phy phy = { .dev.parent = &provider, .data = &u };
+	struct phy phy = { .dev.parent = &provider, .data = &u, .ops = &rk_udphy_usb3_phy_ops };
+	struct phy dp = { .data = &u };
 	struct dwc3 dwc = { &controller, { &phy }, 1 };
 
 	pipe_reg = 0x48;
+	assert(!phy.ops->init(&phy) && clocks == 1 && apb);
+	starts = 0;
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NORMAL);
-	dwc3_rk3588_prepare_host(&dwc);
+	host(&dwc);
 	assert(pma == 0xc0 && !isolated && starts == 1);
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NONE);
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NORMAL);
-	dwc3_rk3588_prepare_host(&dwc);
-	assert(starts == 1);
+	host(&dwc);
+	assert(starts == 1 && pulses == 2);
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_REVERSE);
 	assert(pma == 0xc0);
-	u.status |= UDPHY_MODE_DP;
-	dwc3_rk3588_prepare_host(&dwc);
-	u.status = UDPHY_MODE_USB;
+	assert(!rk_udphy_dp_phy_power_on(&dp));
+	host(&dwc);
+	assert(!rk_udphy_dp_phy_power_off(&dp));
 	u.hs = true;
-	dwc3_rk3588_prepare_host(&dwc);
-	assert(starts == 1 && !isolated);
+	host(&dwc);
+	assert(starts == 1 && !isolated && pulses == 4);
 	u.hs = false;
-	dwc3_rk3588_prepare_host(&dwc);
+	host(&dwc);
 	assert(pma == 0x30 && !isolated && starts == 2 && errors == 0);
+	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NONE);
+	role(&dwc, DWC3_GCTL_PRTCAP_DEVICE);
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NORMAL);
+	role(&dwc, DWC3_GCTL_PRTCAP_DEVICE);
+	assert(u.usb_mux_pending && pma == 0x30); /* documented gadget limit */
 	fail_write = true;
-	dwc3_rk3588_prepare_host(&dwc);
+	host(&dwc);
 	assert(pma == 0x30 && isolated && errors == 1 && pipe_reg == 0x48);
+	assert(rk_udphy_dp_phy_power_on(&dp) == -EIO);
+	assert(!apb && !clocks && !u.status);
+	role(&dwc, DWC3_GCTL_PRTCAP_DEVICE);
+	assert(isolated && !clocks && !apb);
 	fail_write = false;
+	fail_clock = true;
+	host(&dwc);
+	assert(!clocks && !apb && isolated);
+	fail_clock = false;
 	fail_lock = true;
-	dwc3_rk3588_prepare_host(&dwc);
-	assert(isolated && errors == 2 && pipe_reg == 0x48);
+	host(&dwc);
+	assert(isolated && errors == 6 && pipe_reg == 0x48 && !clocks && !apb);
+	assert(rk_udphy_dp_phy_power_on(&dp) == -EIO);
 	fail_lock = false;
-	dwc3_rk3588_prepare_host(&dwc);
-	assert(pma == 0xc0 && !isolated && errors == 2 && pipe_reg == 0x48);
+	host(&dwc);
+	assert(pma == 0xc0 && !isolated && errors == 6 && pipe_reg == 0x48);
+	assert(clocks == 1 && !rk_udphy_dp_phy_power_on(&dp));
+	assert(pma == 0xcc && !rk_udphy_dp_phy_power_off(&dp));
+	assert(pma == 0xc0 && clocks == 1);
+	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_REVERSE);
+	fail_enable = true;
+	host(&dwc);
+	assert(!clocks && !apb && isolated && !u.status && u.usb_mux_pending);
+	assert(!phy.ops->exit(&phy) && !clocks);
+	fail_enable = false;
+	assert(!phy.ops->init(&phy) && clocks == 1 && !isolated && pma == 0x30);
+	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NORMAL);
+	fail_lock = true;
+	host(&dwc);
+	assert(!apb && isolated && !clocks && !u.status);
+	assert(rk_udphy_dp_phy_power_on(&dp) == -EIO);
+	role(&dwc, DWC3_GCTL_PRTCAP_DEVICE);
+	assert(!phy.ops->exit(&phy) && !clocks);
+	fail_lock = false;
+	assert(!phy.ops->init(&phy) && clocks == 1 && !isolated && pma == 0xc0);
+	assert(!phy.ops->exit(&phy) && !clocks && !apb);
 	return 0;
 }
