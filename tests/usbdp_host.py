@@ -31,6 +31,9 @@ def main() -> None:
         "int rk_udphy_init", "int rk_udphy_setup", "void rk_udphy_disable",
         "int rk_udphy_power_on", "void rk_udphy_power_off",
         "int rk_udphy_dp_phy_power_on", "int rk_udphy_dp_phy_power_off",
+        "int rk_udphy_dp_phy_verify_link_rate", "int rk_udphy_dp_phy_verify_lanes",
+        "int rk_udphy_dp_phy_verify_voltages", "void rk_udphy_dp_set_voltage",
+        "int rk_udphy_dp_phy_configure",
         "int rk_udphy_usb3_phy_init", "int rk_udphy_usb3_phy_exit",
         "int rk_udphy_usb3_reset",
     ))

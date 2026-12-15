@@ -14,8 +14,19 @@ enum { PHY_LANE_MUX_USB, PHY_LANE_MUX_DP };
 enum { PHY_AUX_DP_DATA_POL_NORMAL, PHY_AUX_DP_DATA_POL_INVERT };
 struct device { struct device *parent; const char *of_node; };
 struct rk_udphy_grf_reg { bool port; };
+enum { DP_BW_RBR, DP_BW_HBR, DP_BW_HBR2, DP_BW_HBR3 };
+struct phy_configure_opts_dp {
+	bool set_rate, set_lanes, set_voltages, ssc;
+	u32 link_rate, lanes, voltage[4], pre[4];
+};
+union phy_configure_opts { struct phy_configure_opts_dp dp; };
+struct rk_udphy_dp_tx_drv_ctrl {
+	u32 trsv_reg0204, trsv_reg0205, trsv_reg0206, trsv_reg0207;
+};
 struct rk_udphy_cfg {
 	struct { struct rk_udphy_grf_reg usb3otg0_cfg, usb3otg1_cfg, rx_lfps, low_pwrn; } grfcfg;
+	const struct rk_udphy_dp_tx_drv_ctrl (*dp_tx_ctrl_cfg[4])[4];
+	const struct rk_udphy_dp_tx_drv_ctrl (*dp_tx_ctrl_cfg_typec[4])[4];
 };
 struct rk_udphy {
 	const struct rk_udphy_cfg *cfgs;
@@ -24,6 +35,9 @@ struct rk_udphy {
 	bool usb_mux_pending, hs, flip, sw;
 	int mode, status, dp_lane_sel[4], lane_mux_sel[4];
 	int dp_aux_dout_sel, dp_aux_din_sel;
+	u32 link_rate, lanes;
+	u8 bw;
+	bool mux;
 };
 struct phy;
 struct phy_ops { int (*init)(struct phy *), (*exit)(struct phy *), (*reset)(struct phy *); void *owner; };
@@ -41,11 +55,23 @@ static bool isolated, locked, fail_write, fail_lock;
 static bool fail_enable, fail_clock, apb, live, restarting;
 static int clocks, pulses, pm_refs;
 static unsigned int pma, pipe_reg, starts, errors;
+static unsigned int dp_reset;
+static unsigned int accesses, voltage_writes;
 #define THIS_MODULE NULL
 #define BIT(n) (1U << (n))
 #define EPROBE_DEFER 517
 #define ENOTSUPP 524
 #define CMN_DP_CMN_RSTN 4
+#define CMN_DP_LINK_OFFSET 0x28c
+#define CMN_DP_TX_LINK_BW 0x60
+#define CMN_SSC_EN_OFFSET 0x2d0
+#define CMN_ROPLL_SSC_EN BIT(1)
+#define CMN_ANA_ROPLL_DONE_OFFSET 0x354
+#define CMN_ANA_ROPLL_LOCK_DONE BIT(1)
+#define CMN_ANA_ROPLL_AFC_DONE BIT(0)
+#define TRSV_ANA_TX_CLK_OFFSET_N(n) (0x854 + (n) * 0x800)
+#define LN_ANA_TX_SER_TXCLK_INV BIT(1)
+#define FIELD_GET(mask, val) (((val) & (mask)) >> __builtin_ctz(mask))
 #define CMN_ANA_LCPLL_DONE_OFFSET 0x350
 #define CMN_ANA_LCPLL_AFC_DONE 64
 #define CMN_ANA_LCPLL_LOCK_DONE 128
@@ -53,8 +79,16 @@ static unsigned int pma, pipe_reg, starts, errors;
 #define TRSV_LN2_MON_RX_CDR_DONE_OFFSET 0x1b84
 #define TRSV_LN0_MON_RX_CDR_LOCK_DONE 1
 #define TRSV_LN2_MON_RX_CDR_LOCK_DONE 1
+static u32 poll_value(u32 addr)
+{
+	assert(apb && clocks == 1);
+	accesses++;
+	if (addr == 0x350)
+		return fail_lock ? 0 : 0xc0;
+	return addr == 0x354 ? 3 : 1;
+}
 #define regmap_read_poll_timeout(map, addr, val, cond, ...) \
-	((val) = (addr) == 0x350 ? (fail_lock ? 0 : 0xc0) : 1, (cond) ? 0 : -ETIMEDOUT)
+	((val) = poll_value(addr), (cond) ? 0 : -ETIMEDOUT)
 #define phy_pm_runtime_get_sync(p) (++pm_refs)
 #define phy_pm_runtime_put(p) (--pm_refs)
 #define clk_bulk_prepare_enable(...) (fail_clock ? -EIO : (++clocks, 0))
@@ -93,7 +127,7 @@ static unsigned int pma, pipe_reg, starts, errors;
 #define CMN_DP_LANE_MUX_ALL 0xf0
 #define CMN_DP_LANE_EN_ALL 0x0f
 #define CMN_DP_RSTN_OFFSET 0x38c
-#define CMN_DP_INIT_RSTN 1
+#define CMN_DP_INIT_RSTN BIT(3)
 #define FIELD_PREP(mask, val) ((val) << __builtin_ctz(mask))
 #define typec_switch_get_drvdata(s) ((s)->data)
 #define phy_get_drvdata(p) ((p)->data)
@@ -114,15 +148,26 @@ static void release(bool **m) { mutex_unlock(*m); }
 #define rk_udphy_usb_bvalid_enable(...) ((void)0)
 #define rk_udphy_grfreg_write(base, reg, en) grf(reg, en)
 #define rk_udphy_reset_deassert(u, id) do { if (!strcmp(id, "pma_apb")) apb = true; } while (0)
-#define regmap_multi_reg_write(...) 0
+#define regmap_multi_reg_write(...) (accesses++, 0)
 #define rk_udphy_refclk_set(u) 0
 #define usleep_range(...) ((void)0)
 #define udelay(...) ((void)0)
 #define regmap_update_bits(map, addr, mask, v) update(addr, mask, v)
+#define regmap_write(map, addr, v) voltage_write(addr, v)
+
+static void voltage_write(u32 addr, u32 value)
+{
+	assert(apb && clocks == 1);
+	accesses++;
+	voltage_writes++;
+}
 
 static int update(unsigned int addr, unsigned int mask, unsigned int v)
 {
 	assert(apb && clocks == 1);
+	accesses++;
+	if (addr == 0x38c)
+		dp_reset = (dp_reset & ~mask) | (v & mask);
 	if (addr == 0x288) {
 		if (fail_write)
 			return -1;
@@ -133,10 +178,11 @@ static int update(unsigned int addr, unsigned int mask, unsigned int v)
 
 static int grf(const struct rk_udphy_grf_reg *reg, bool disable)
 {
+	accesses++;
 	if (!reg->port)
 		return 0;
 	assert(!locked);
-	if (disable)
+	if (disable || restarting)
 		assert(pipe_reg & DWC3_GUSB3PIPECTL_PHYSOFTRST);
 	if (!disable && fail_enable)
 		return -EIO;
@@ -150,11 +196,30 @@ static void rk_udphy_reset_assert_all(struct rk_udphy *u)
 	if (restarting)
 		assert(isolated && !live && (pipe_reg & DWC3_GUSB3PIPECTL_PHYSOFTRST));
 	apb = false;
+	dp_reset = 0;
 	if (clocks)
 		starts++;
 }
 
 /* CALLBACKS */
+
+static void configure_dp(struct phy *dp, bool failed)
+{
+	union phy_configure_opts rate = { .dp = {
+		.set_rate = true, .set_lanes = true, .link_rate = 5400, .lanes = 2,
+	} };
+	union phy_configure_opts voltage = { .dp = {
+		.set_voltages = true, .voltage = { 1, 1 },
+	} };
+	unsigned int before = accesses, writes = voltage_writes;
+	int expected = failed ? -EIO : 0;
+
+	assert(rk_udphy_dp_phy_configure(dp, &rate) == expected);
+	assert(failed ? accesses == before : accesses > before);
+	assert(rk_udphy_dp_phy_configure(dp, &voltage) == expected);
+	assert(failed ? accesses == before : voltage_writes == writes + 8);
+	assert(!dp->data->mutex);
+}
 
 static void role(struct dwc3 *dwc, u32 target)
 {
@@ -177,8 +242,12 @@ static void host(struct dwc3 *dwc)
 
 int main(void)
 {
-	const struct rk_udphy_cfg cfg = { .grfcfg.usb3otg0_cfg.port = true };
-	struct rk_udphy u = { .sw = true, .mode = UDPHY_MODE_USB, .cfgs = &cfg };
+	static const struct rk_udphy_dp_tx_drv_ctrl levels[4][4] = { 0 };
+	const struct rk_udphy_cfg cfg = {
+		.grfcfg.usb3otg0_cfg.port = true,
+		.dp_tx_ctrl_cfg_typec[DP_BW_HBR2] = levels,
+	};
+	struct rk_udphy u = { .sw = true, .mux = true, .mode = UDPHY_MODE_USB, .cfgs = &cfg };
 	struct typec_switch_dev sw = { &u };
 	struct device controller = { .of_node = "rockchip,rk3588-dwc3" };
 	struct device provider = { .of_node = "rockchip,rk3588-usbdp-phy" };
@@ -192,6 +261,7 @@ int main(void)
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NORMAL);
 	host(&dwc);
 	assert(pma == 0xc0 && !isolated && starts == 1);
+	assert(dp_reset == 0x08);
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NONE);
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NORMAL);
 	host(&dwc);
@@ -199,6 +269,7 @@ int main(void)
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_REVERSE);
 	assert(pma == 0xc0);
 	assert(!rk_udphy_dp_phy_power_on(&dp));
+	configure_dp(&dp, false);
 	host(&dwc);
 	assert(!rk_udphy_dp_phy_power_off(&dp));
 	u.hs = true;
@@ -217,6 +288,7 @@ int main(void)
 	assert(pma == 0x30 && isolated && errors == 1 && pipe_reg == 0x48);
 	assert(rk_udphy_dp_phy_power_on(&dp) == -EIO);
 	assert(!apb && !clocks && !u.status);
+	configure_dp(&dp, true);
 	role(&dwc, DWC3_GCTL_PRTCAP_DEVICE);
 	assert(isolated && !clocks && !apb);
 	fail_write = false;
@@ -227,11 +299,13 @@ int main(void)
 	fail_lock = true;
 	host(&dwc);
 	assert(isolated && errors == 6 && pipe_reg == 0x48 && !clocks && !apb);
+	configure_dp(&dp, true);
 	assert(rk_udphy_dp_phy_power_on(&dp) == -EIO);
 	fail_lock = false;
 	host(&dwc);
 	assert(pma == 0xc0 && !isolated && errors == 6 && pipe_reg == 0x48);
 	assert(clocks == 1 && !rk_udphy_dp_phy_power_on(&dp));
+	configure_dp(&dp, false);
 	assert(pma == 0xcc && !rk_udphy_dp_phy_power_off(&dp));
 	assert(pma == 0xc0 && clocks == 1);
 	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_REVERSE);
