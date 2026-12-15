@@ -176,7 +176,7 @@ a verified row from a skipped one.
 
 ## Current series members
 
-The active series now has 32 members across 51 slots. Ten standalone-rkvenc
+The active series now has 33 members across 52 slots. Ten standalone-rkvenc
 members moved byte-unchanged to `retired/` after `rk3588-media-island v2026.9.0`
 re-expressed their intent as maintained source and permanent tests. The nine
 island rows name the release components; their exact tag, commit and asset digest
@@ -218,7 +218,29 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0049` Rock HDMI-IN enable and codec dependency | `ceralive/` | `first-party-no-upstream` | Upstream covers Rock family and codec dependency | 2026-09-05 | Same shared card as Orange Pi |
 | `0050` pmdomain rockchip idle-request unwind | `ceralive/` | `first-party-no-upstream` | Mainline de-asserts the NIU idle request on the power-down error paths | 2026-09-12 | **Send upstream (linux-pm).** `rockchip_pd_power()` asserted the NIU idle request, then `goto out` on a power-down failure without unwinding it; the domain stays on, so the sole de-assert past the already-in-state fast path is unreachable for the boot and the block is left alive but unreachable. Adds `err_unidle:` — de-assert, then `rockchip_pmu_restore_qos()` only if that succeeded — and routes both power-down error paths to it, preserving the original `ret`. No `Fixes:` tag: the introducing commit predates v7.2 and the `drivers/soc/rockchip` → `drivers/pmdomain/rockchip` move and cannot be identified from a single-tag tree. **NOT the fix for the RGA2 SError** — tested as a candidate on a Rock 5B+ and lost 2 of 2 eligible runs; that crash was root-caused to the media island's `rga2_soft_reset()` AXI reset. Code-only; no board qualification claimed for the corrected error path |
 | `0051` hdmirx no-signal log level | `ceralive/` | `first-party-no-upstream` | Mainline stops logging an absent source at error level | 2026-09-12 | **Send upstream (linux-media).** `hdmirx_query_dv_timings()` logged `port has no link` and `signal is not locked` at `v4l2_err`; neither is an error — both are the resting state of an input with nothing plugged in, and each is already returned as `-ENOLINK`/`-ENOLCK`. Measured on an idle Orange Pi 5 Plus: **1476 of 1623** dmesg lines were the first message and 138 more the second — 99.5% of a 13-hour boot's entire kernel log from one polling path. Both sites become `v4l2_dbg(1, debug, …)` behind the driver's existing module parameter, which the file already uses in 62 places; return values and control flow are untouched. Matters beyond tidiness because `CONFIG_PSTORE_CONSOLE` rings a small reserved DRAM buffer: a repeated error-level message is precisely what evicts the pre-fault console the feature exists to preserve. |
+| `0052` FUSB302 default Rp search | `backports/` | `merged@7.5-rc1` (merge VERIFIED, release PROJECTED) | Pinned base searches at default Rp and restores the requested current and detach threshold after validating Rd | 2026-12-15 | Arun Iyengar, `59e4dc9e1f8c034606d855d11271da62100bf038` in Greg's `usb-next` and linux-next. Not in v7.2 or Linus's tree. [Screening](#fusb302-screening). |
 <!-- current-series: end -->
+
+## FUSB302 screening
+
+Last checked: 2026-12-15. Both patches reviewed by Heikki Krogerus on
+2026-11-30. Greg Kroah-Hartman applied both on 2026-12-03. The driver change
+is in `usb-next` at `6e5c10c06086` and linux-next at `18bc3012f24c`, not
+`usb-linus` at `0c2bc7e77f8a`. Mainline is at 7.4-rc7, so 7.5-rc1 is an
+estimate only. No later driver fix found in the checked histories.
+
+| Candidate | Commit | Decision | Evidence |
+|---|---|---|---|
+| [v3 1/2](https://lore.kernel.org/r/20261126-tcpm-attach-reboot-v3-1-1c97dfa5024a@gmail.com) | `082ec8dd76af8564e6c1fd9053050939a734ef2c` | OUT | Re-arms a shortened TCPM delay. The captured Rock reset respected 100 ms. No driver dependency. Alexis Cuglietta's test tag covers this patch only. |
+| [v3 2/2](https://lore.kernel.org/r/20261126-tcpm-attach-reboot-v3-2-1c97dfa5024a@gmail.com) | `59e4dc9e1f8c034606d855d11271da62100bf038` | IN as `0052` | v7.2 blob `3319f6a2b0c9` has all three preimages and all required helpers. No DT, PDO or role-policy change. |
+
+**Board test (not run):** Compare old/new/old on Rock 5B+ and Orange Pi 5 Plus.
+Check front-powered boot where supported, then late, reversed and repeated
+plugs with the same leads. On Rock front DATA, test RØDE `19f7:0080` and
+DJI Osmo Pocket 3 separately. Require toggle completion, valid Rd, stable
+5 V, enumeration and clean detach. Check the working mic stays connected
+and replay the original camera stall at `SNK_DEBOUNCED`. A remote source
+presenting Rp is a different case, not proof of this sink-detection fix.
 
 ## Retired Rock 5B+ Type-C preference
 

@@ -153,6 +153,18 @@ class TestLoreHeadersClaimNoIdentity(unittest.TestCase):
 
 
 class TestMergedOutputIsUnperturbed(unittest.TestCase):
+    def test_fusb302_mailbox_carries_only_the_usb_next_driver_commit(self) -> None:
+        commit = "59e4dc9e1f8c034606d855d11271da62100bf038"
+        members = [p for p in bs.SERIES if p.provenance == commit]
+        self.assertEqual(len(members), 1)
+        header, payload = bs.build_patch(members[0], [], pin()).split("\n---\n", 1)
+        self.assertIn("From: Arun Iyengar <aiyengar1990@gmail.com>", header)
+        # Independent USB tree diff, not the local lane (which could drift in sync).
+        self.assertEqual(
+            hashlib.sha256(payload.encode()).hexdigest(),
+            "dee14ade88a85c18ba38c0c08a1821b6a90678649e802cc80ced2b48cf08deb2",
+        )
+
     def test_merged_backport_still_claims_its_commit(self) -> None:
         patch = sample_merged_patch()
         header = header_of(bs.build_patch(patch, [], pin()))

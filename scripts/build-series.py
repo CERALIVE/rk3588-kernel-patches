@@ -110,15 +110,15 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # upstream and we keep the gap so our files line up 1:1 with theirs; 0007 and
 # 0023-0025 are retired ordinals whose slots stay burned, as are the ten rkvenc
 # slots the island release superseded. Every later ordinal continues the same
-# counter regardless of lane: 0010-0012 into backports/, 0031-0039 into island/,
-# everything else into ceralive/.
+# counter regardless of lane.
 #
 # 30 slots existed before the island lane; the current release adds 9 members at
 # 0031-0039; the EDID guard adds 0040 and the AVI colorimetry report 0041.
 # Retiring ten members out of those first 30 slots does NOT reduce it: an N/41
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
-SERIES_TOTAL = 51
+# The FUSB302 default-Rp backport takes 0052.
+SERIES_TOTAL = 52
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -1284,6 +1284,28 @@ SERIES += (
             "base absorbs it.",
         ),
     ),
+    Patch(
+        filename="0052-fusb302-toggle-default-rp.patch",
+        ordinal=52,
+        subject="usb: typec: fusb302: Toggle with the default Rp current",
+        provenance="59e4dc9e1f8c034606d855d11271da62100bf038",
+        author="Arun Iyengar <aiyengar1990@gmail.com>",
+        date="Thu, 26 Nov 2026 09:19:22 +0000",
+        origin=BACKPORTS,
+        backport=Backport(
+            upstream_subject="usb: typec: fusb302: Toggle with the default Rp current",
+            lore_msgid="20261126-tcpm-attach-reboot-v3-2-1c97dfa5024a@gmail.com",
+            note=(
+                "From Greg Kroah-Hartman's usb-next, not yet in Linus's tree.",
+                "On v7.2 the FUSB302 can miss sinks while searching at Rp 3.0A.",
+                "Search at default Rp and restore the requested current after",
+                "validating Rd. The Rock 5B+ report still needs hardware proof.",
+                "",
+                'Fixes: c034a43e72dd ("staging: typec: Fairchild FUSB302 Type-c chip driver")',
+                "Reviewed-by: Heikki Krogerus <heikki.krogerus@linux.intel.com>",
+            ),
+        ),
+    ),
 )
 
 
@@ -2216,7 +2238,7 @@ def write_series(out_dir: Path, pin: dict[str, str]) -> None:
         ) + ".",
         "# Backports (backports/): " + ", ".join(
             f"{p.ordinal:04d}" for p in SERIES if p.origin == BACKPORTS
-        ) + " -- 0007 is a merged commit, the rest are unmerged lore postings.",
+        ) + ".",
         "# All of them continue the same counter.",
         f"# Target kernel: {pin['KERNEL_TAG']} ({pin['KERNEL_COMMIT']})",
         *(

@@ -4,8 +4,9 @@ The third source lane. `upstream/` is Ross Cawston's import, `ceralive/` is
 first-party work, and this is everything else: a patch lifted from mainline, a
 stable tree, or a posting on lore that the pinned kernel does not carry yet.
 
-Seven active members today: `0010`, `0011`, `0012`, and the four HDMI-RX audio
-v4 members `0042`–`0045`, all **unmerged lore postings**. `0007` is archived in
+Eight active members: `0010`, `0011`, `0012` and the four HDMI-RX audio
+v4 members `0042`–`0045` were imported as postings. `0052` comes from a
+merged `usb-next` commit. `0007` is archived in
 `retired/` because the base absorbed its mainline commit. The lane exists so that a backport does not get
 dropped into `upstream/`, which would break the one claim this repository cannot
 afford to lose — that `upstream/` is byte-identical to what was published at
