@@ -118,7 +118,8 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
 # The FUSB302 default-Rp backport takes 0052.
-SERIES_TOTAL = 52
+# First-party RK3588 host orientation handling takes 0053.
+SERIES_TOTAL = 53
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -1304,6 +1305,28 @@ SERIES += (
                 'Fixes: c034a43e72dd ("staging: typec: Fairchild FUSB302 Type-c chip driver")',
                 "Reviewed-by: Heikki Krogerus <heikki.krogerus@linux.intel.com>",
             ),
+        ),
+    ),
+    Patch(
+        filename="0053-rk3588-usbdp-host-orientation.patch",
+        ordinal=53,
+        subject="usb: dwc3: apply RK3588 Type-C lane changes before host startup",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Tue, 15 Dec 2026 16:55:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "TCPM reports orientation before requesting host mode. On v7.2 the",
+            "USBDP switch changes lane selectors in RAM but only PHY init writes",
+            "the PMA. Consume a pending map between gadget exit and xHCI probe.",
+            "Keep clocks held, isolate PIPE and leave active displays alone.",
+            "",
+            "First-party host-only implementation informed by Sebastian Reichel's",
+            "Collabora work (4d8349799c4b, cf3aa34e6f07, usb-next 23223c5c41b0",
+            "and the posting below). Not a cherry-pick or a general DP fix.",
+            "The Rock 5B+ failure still needs lane readback and hardware testing.",
+            "",
+            "Link: https://lore.kernel.org/r/20261119-b4-rockchip-usbdp-cleanup-part3-v18-5-fb325e336494@collabora.com",
         ),
     ),
 )

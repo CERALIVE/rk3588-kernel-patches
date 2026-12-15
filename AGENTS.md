@@ -59,6 +59,7 @@ Read the [full CI contract](docs/agents/ci.md) and workflow for candidate-matrix
 | STRUCTURE | [structure.md](docs/agents/structure.md) |
 | WHERE TO LOOK | [where-to-look.md](docs/agents/where-to-look.md) |
 | KEY FACTS | [key-facts.md](docs/agents/key-facts.md) |
+| RK3588 USB3 host orientation, limits and qualification | [0053](docs/UPSTREAM-STATUS.md#usbdp-host-orientation) |
 | PR TARGETING — READ THIS FIRST | [pr-targeting-read-this-first.md](docs/agents/pr-targeting-read-this-first.md) |
 | CI | [ci.md](docs/agents/ci.md) |
 | ANTI-PATTERNS | [anti-patterns.md](docs/agents/anti-patterns.md) |

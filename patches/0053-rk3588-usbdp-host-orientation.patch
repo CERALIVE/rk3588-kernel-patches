@@ -1,0 +1,180 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Tue, 15 Dec 2026 16:55:00 +0000
+Subject: [PATCH 53/53] usb: dwc3: apply RK3588 Type-C lane changes before host startup
+
+TCPM reports orientation before requesting host mode. On v7.2 the
+USBDP switch changes lane selectors in RAM but only PHY init writes
+the PMA. Consume a pending map between gadget exit and xHCI probe.
+Keep clocks held, isolate PIPE and leave active displays alone.
+
+First-party host-only implementation informed by Sebastian Reichel's
+Collabora work (4d8349799c4b, cf3aa34e6f07, usb-next 23223c5c41b0
+and the posting below). Not a cherry-pick or a general DP fix.
+The Rock 5B+ failure still needs lane readback and hardware testing.
+
+Link: https://lore.kernel.org/r/20261119-b4-rockchip-usbdp-cleanup-part3-v18-5-fb325e336494@collabora.com
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0053-rk3588-usbdp-host-orientation.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive device tree only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/phy/rockchip/phy-rockchip-usbdp.c b/drivers/phy/rockchip/phy-rockchip-usbdp.c
+--- a/drivers/phy/rockchip/phy-rockchip-usbdp.c
++++ b/drivers/phy/rockchip/phy-rockchip-usbdp.c
+@@ -170,6 +170,7 @@ struct rk_udphy {
+ 
+ 	/* PHY status management */
+ 	bool flip;
++	bool usb_mux_pending;
+ 	bool mode_change;
+ 	u8 mode;
+ 	u8 status;
+@@ -487,10 +488,10 @@
+-static void rk_udphy_u3_port_disable(struct rk_udphy *udphy, u8 disable)
++static int rk_udphy_u3_port_disable(struct rk_udphy *udphy, u8 disable)
+ {
+ 	const struct rk_udphy_cfg *cfg = udphy->cfgs;
+ 	const struct rk_udphy_grf_reg *preg;
+ 
+ 	preg = udphy->id ? &cfg->grfcfg.usb3otg1_cfg : &cfg->grfcfg.usb3otg0_cfg;
+-	rk_udphy_grfreg_write(udphy->usbgrf, preg, disable);
++	return rk_udphy_grfreg_write(udphy->usbgrf, preg, disable);
+ }
+ 
+ static void rk_udphy_usb_bvalid_enable(struct rk_udphy *udphy, u8 enable)
+@@ -665,6 +666,10 @@ static int rk_udphy_orien_sw_set(struct typec_switch_dev *sw,
+ 		goto unlock_ret;
+ 	}
+ 
++	/* The initial USB-only map can be all zero even for a normal plug. */
++	if (udphy->mode != UDPHY_MODE_DP_USB ||
++	    udphy->flip != (orien == TYPEC_ORIENTATION_REVERSE))
++		udphy->usb_mux_pending = true;
+ 	udphy->flip = orien == TYPEC_ORIENTATION_REVERSE;
+ 	rk_udphy_set_typec_default_mapping(udphy);
+ 	rk_udphy_usb_bvalid_enable(udphy, true);
+@@ -811,13 +816,15 @@ static int rk_udphy_init(struct rk_udphy *udphy)
+ 	}
+ 
+ 	/* Step 3: configure lane mux */
+-	regmap_update_bits(udphy->pma_regmap, CMN_LANE_MUX_AND_EN_OFFSET,
++	ret = regmap_update_bits(udphy->pma_regmap, CMN_LANE_MUX_AND_EN_OFFSET,
+ 			   CMN_DP_LANE_MUX_ALL | CMN_DP_LANE_EN_ALL,
+ 			   FIELD_PREP(CMN_DP_LANE_MUX_N(3), udphy->lane_mux_sel[3]) |
+ 			   FIELD_PREP(CMN_DP_LANE_MUX_N(2), udphy->lane_mux_sel[2]) |
+ 			   FIELD_PREP(CMN_DP_LANE_MUX_N(1), udphy->lane_mux_sel[1]) |
+ 			   FIELD_PREP(CMN_DP_LANE_MUX_N(0), udphy->lane_mux_sel[0]) |
+ 			   FIELD_PREP(CMN_DP_LANE_EN_ALL, 0));
++	if (ret)
++		goto assert_resets;
+ 
+ 	/* Step 4: deassert init rstn and wait for 200ns from datasheet */
+ 	if (udphy->mode & UDPHY_MODE_USB)
+@@ -842,6 +849,7 @@ static int rk_udphy_init(struct rk_udphy *udphy)
+ 	if (ret)
+ 		goto assert_resets;
+ 
++	udphy->usb_mux_pending = false;
+ 	return 0;
+ 
+ assert_resets:
+@@ -1334,9 +1342,39 @@ static int rk_udphy_usb3_phy_exit(struct phy *phy)
+ 	return 0;
+ }
+ 
++/* DWC3 holds PIPE in reset between gadget teardown and host registration. */
++static int rk_udphy_usb3_reset(struct phy *phy)
++{
++	struct rk_udphy *udphy = phy_get_drvdata(phy);
++	int ret;
++
++	guard(mutex)(&udphy->mutex);
++
++	/* Never reset a shared display or touch an unpowered PHY. */
++	if (!udphy->sw || udphy->hs || !udphy->usb_mux_pending ||
++	    udphy->status != UDPHY_MODE_USB || udphy->mode != UDPHY_MODE_DP_USB)
++		return 0;
++
++	/* Route PIPE to UTMI while the PLL is down. Keep the clocks held. */
++	ret = rk_udphy_u3_port_disable(udphy, true);
++	if (ret)
++		return ret;
++	udelay(10);
++
++	ret = rk_udphy_init(udphy);
++	if (ret)
++		return ret;
++
++	ret = rk_udphy_u3_port_disable(udphy, false);
++	if (ret)
++		udphy->usb_mux_pending = true;
++	return ret;
++}
++
+ static const struct phy_ops rk_udphy_usb3_phy_ops = {
+ 	.init		= rk_udphy_usb3_phy_init,
+ 	.exit		= rk_udphy_usb3_phy_exit,
++	.reset		= rk_udphy_usb3_reset,
+ 	.owner		= THIS_MODULE,
+ };
+ 
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -162,6 +162,38 @@ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy)
+ }
+ EXPORT_SYMBOL_GPL(dwc3_set_prtcap);
+ 
++static void dwc3_rk3588_prepare_host(struct dwc3 *dwc)
++{
++	struct phy *phy = dwc->usb3_generic_phy[0];
++	unsigned long flags;
++	u32 pipe;
++	int ret;
++
++	if (!of_device_is_compatible(dwc->dev->of_node, "rockchip,rk3588-dwc3") ||
++	    dwc->num_usb3_ports != 1 || !phy || !phy->dev.parent ||
++	    !of_device_is_compatible(phy->dev.parent->of_node, "rockchip,rk3588-usbdp-phy") ||
++	    !device_property_present(phy->dev.parent, "orientation-switch"))
++		return;
++
++	/* Isolate DWC3 before the PHY changes its lane map and restarts LCPLL. */
++	spin_lock_irqsave(&dwc->lock, flags);
++	pipe = dwc3_readl(dwc, DWC3_GUSB3PIPECTL(0));
++	dwc3_writel(dwc, DWC3_GUSB3PIPECTL(0), pipe | DWC3_GUSB3PIPECTL_PHYSOFTRST);
++	spin_unlock_irqrestore(&dwc->lock, flags);
++
++	ret = phy_reset(phy);
++
++	spin_lock_irqsave(&dwc->lock, flags);
++	if (!(pipe & DWC3_GUSB3PIPECTL_PHYSOFTRST)) {
++		pipe = dwc3_readl(dwc, DWC3_GUSB3PIPECTL(0));
++		dwc3_writel(dwc, DWC3_GUSB3PIPECTL(0), pipe & ~DWC3_GUSB3PIPECTL_PHYSOFTRST);
++	}
++	spin_unlock_irqrestore(&dwc->lock, flags);
++
++	if (ret)
++		dev_err(dwc->dev, "USB3 host lane setup failed: %d\n", ret);
++}
++
+ static void __dwc3_set_mode(struct work_struct *work)
+ {
+ 	struct dwc3 *dwc = work_to_dwc(work);
+@@ -241,6 +273,7 @@ static void __dwc3_set_mode(struct work_struct *work)
+ 
+ 	switch (desired_dr_role) {
+ 	case DWC3_GCTL_PRTCAP_HOST:
++		dwc3_rk3588_prepare_host(dwc);
+ 		ret = dwc3_host_init(dwc);
+ 		if (ret) {
+ 			dev_err(dwc->dev, "failed to initialize host\n");

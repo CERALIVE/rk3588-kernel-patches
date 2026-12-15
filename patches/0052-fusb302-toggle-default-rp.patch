@@ -1,7 +1,7 @@
 From 59e4dc9e1f8c034606d855d11271da62100bf038 Mon Sep 17 00:00:00 2001
 From: Arun Iyengar <aiyengar1990@gmail.com>
 Date: Thu, 26 Nov 2026 09:19:22 +0000
-Subject: [PATCH 52/52] usb: typec: fusb302: Toggle with the default Rp current
+Subject: [PATCH 52/53] usb: typec: fusb302: Toggle with the default Rp current
 
 commit 59e4dc9e1f8c034606d855d11271da62100bf038 upstream.
 

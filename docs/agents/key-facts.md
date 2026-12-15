@@ -230,7 +230,8 @@ reused and `0004` remains visible. Ten standalone-rkvenc members plus the earlie
 `0007` and `0023`–`0025` retirements leave fourteen burned slots. With the `0040`
 EDID guard, `0041` AVI colorimetry, audio v4 migration (`0042`–`0049`, retiring
 `0005`/`0006`/`0017`), `0050` pmdomain unwind, `0051` HDMI logging, retirement
-of `0029` and `0052` FUSB302 search, that yields **33 members across 52 slots**.
+of `0029`, `0052` FUSB302 search and `0053` USB3 host orientation, that
+yields **34 members across 53 slots**.
 `SERIES_TOTAL` is the slot ceiling, never the
 member count, and retirement never shrinks it.
 

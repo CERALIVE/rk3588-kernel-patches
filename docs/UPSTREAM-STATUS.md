@@ -176,7 +176,7 @@ a verified row from a skipped one.
 
 ## Current series members
 
-The active series now has 33 members across 52 slots. Ten standalone-rkvenc
+The active series now has 34 members across 53 slots. Ten standalone-rkvenc
 members moved byte-unchanged to `retired/` after `rk3588-media-island v2026.9.0`
 re-expressed their intent as maintained source and permanent tests. The nine
 island rows name the release components; their exact tag, commit and asset digest
@@ -219,7 +219,52 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0050` pmdomain rockchip idle-request unwind | `ceralive/` | `first-party-no-upstream` | Mainline de-asserts the NIU idle request on the power-down error paths | 2026-09-12 | **Send upstream (linux-pm).** `rockchip_pd_power()` asserted the NIU idle request, then `goto out` on a power-down failure without unwinding it; the domain stays on, so the sole de-assert past the already-in-state fast path is unreachable for the boot and the block is left alive but unreachable. Adds `err_unidle:` — de-assert, then `rockchip_pmu_restore_qos()` only if that succeeded — and routes both power-down error paths to it, preserving the original `ret`. No `Fixes:` tag: the introducing commit predates v7.2 and the `drivers/soc/rockchip` → `drivers/pmdomain/rockchip` move and cannot be identified from a single-tag tree. **NOT the fix for the RGA2 SError** — tested as a candidate on a Rock 5B+ and lost 2 of 2 eligible runs; that crash was root-caused to the media island's `rga2_soft_reset()` AXI reset. Code-only; no board qualification claimed for the corrected error path |
 | `0051` hdmirx no-signal log level | `ceralive/` | `first-party-no-upstream` | Mainline stops logging an absent source at error level | 2026-09-12 | **Send upstream (linux-media).** `hdmirx_query_dv_timings()` logged `port has no link` and `signal is not locked` at `v4l2_err`; neither is an error — both are the resting state of an input with nothing plugged in, and each is already returned as `-ENOLINK`/`-ENOLCK`. Measured on an idle Orange Pi 5 Plus: **1476 of 1623** dmesg lines were the first message and 138 more the second — 99.5% of a 13-hour boot's entire kernel log from one polling path. Both sites become `v4l2_dbg(1, debug, …)` behind the driver's existing module parameter, which the file already uses in 62 places; return values and control flow are untouched. Matters beyond tidiness because `CONFIG_PSTORE_CONSOLE` rings a small reserved DRAM buffer: a repeated error-level message is precisely what evicts the pre-fault console the feature exists to preserve. |
 | `0052` FUSB302 default Rp search | `backports/` | `merged@7.5-rc1` (merge VERIFIED, release PROJECTED) | Pinned base searches at default Rp and restores the requested current and detach threshold after validating Rd | 2026-12-15 | Arun Iyengar, `59e4dc9e1f8c034606d855d11271da62100bf038` in Greg's `usb-next` and linux-next. Not in v7.2 or Linus's tree. [Screening](#fusb302-screening). |
+| `0053` RK3588 USB3 host orientation | `ceralive/` | first-party, upstream alternative sent-v18 | Base safely applies USB-only flips with DWC3 running and passes both-board regression tests | 2026-12-15 | [USBDP host orientation](#usbdp-host-orientation). No board proof. |
 <!-- current-series: end -->
+
+## USBDP host orientation
+
+Last checked: 2026-12-15. Unlike `0052`, this targets an already detected
+sink. TCPM sets orientation before requesting the USB role. On v7.2 the
+switch changes software selectors, but only PHY initialization programs
+PMA. `0053` uses the existing DWC3 role worker and generic PHY reset API.
+The old role has exited and xHCI is not yet registered. DWC3 isolates PIPE;
+the provider reroutes the clock to UTMI and reinitializes with clocks held
+only for a pending switch on a running, unshared USB PHY. Failed initialization
+leaves the fallback clock selected for USB2 and the request available for a
+later host transition. No timer, DT change, new driver or Kconfig exclusion.
+
+This is an independent implementation, not a backport. Credit to Sebastian
+Reichel (Collabora) for identifying the runtime mux and reset requirements.
+Mainline `9e74372f2d5d` and PHY next `495f98f8dc61` have the orientation
+flag but not the runtime update. `next-20261215` (`25e3826fd0e2`) has the
+reset hooks but not that update. The Collabora `sre/usbdp-rework` prototype
+`2391da40eb39` is not a maintainer merge. No upstream review or test tags
+apply to `0053`.
+
+| Candidate | Decision | Reason |
+|---|---|---|
+| [v15 10](https://lore.kernel.org/r/20260915-rockchip-usbdp-cleanup-v15-10-80e2c11d1ce8@collabora.com) `5def5d61ea5a` | OUT | Marks mode changes, not same-mode flips. |
+| [v15 part 2](https://lore.kernel.org/r/20260915-rockchip-usbdp-cleanup-part2-v15-3-8d507cb1174f@collabora.com) 2/3/5/9 `fbce9cc28cad`, `4d8349799c4b`, `b1ca8de219ae`, `cf3aa34e6f07` | OUT | Rename, flip flag, safe/USB handling and xHCI protection. The flag applies as text but its field is absent. None initiates the USB-only update. |
+| [DWC3 v19](https://lore.kernel.org/r/20261114-b4-rockchip-dwc3-rockchip-glue-v19-0-b79fb5f4b42a@collabora.com) 1 to 6 `b1acfd1c47f0`, `e5c12726d481`, `e5e9c969b73f`, `2931595b98fa`, `b32f8625122e`, `23223c5c41b0` | OUT | Power tracking, reset callbacks, new glue driver, registration, locking and PHYSOFTRST. Exceeds the prerequisite limit. Only 3 and 5 apply individually. |
+| [PHY v18](https://lore.kernel.org/r/20261119-b4-rockchip-usbdp-cleanup-part3-v18-5-fb325e336494@collabora.com) 1 to 7 | OUT | 1 and 2 change startup and PLL failure handling, 3 renames hardware mode, 4 adds the power helper, 5 calls it on mux changes, 6 saves DP power, 7 restores live DP routing. Only 2 applies alone and assumes coordinated reset. |
+| [Gadget v1](https://lore.kernel.org/r/20261215-dwc3-rockchip-fix-gadget-after-reset-v1-1-404e18513ba2@collabora.com) | OUT | Restores Rx.Detect after a live gadget reset in the new glue driver. That driver is absent here. |
+
+**Limits and tests.** `scripts/apply.sh` runs `tests/usbdp_host.py` against
+the applied callbacks with simulated registers. This is not a kernel build.
+No reset is requested by the switch itself, on gadget entry, or for a replug
+coalesced into the same host role. No support for changing active DP routing
+is claimed. Check these cases separately before release.
+
+**Board test (not run).** First compare powered PMA `0x0288 & 0xf0` before
+and after an ordinary flip. Expect `0xc0` normal and `0x30` reversed after
+programming. A correct reversed value on stock weakens this hypothesis.
+Use identical leads, stock and candidate kernels, Rock 5B+ and Orange Pi 5
+Plus. Check RØDE `19f7:0080` and other USB3 devices at 5000 Mb/s on both
+faces, repeated and rapid flips, USB2, suspend/resume, gadget reconnect,
+DP and combined DP/USB. Reject link loss, PLL failures or SErrors. Ship
+only after an immutable 40-hex image-building-pipeline pin, new kernel
+package, rebuild and qualification.
 
 ## FUSB302 screening
 

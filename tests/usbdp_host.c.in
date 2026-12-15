@@ -1,0 +1,123 @@
+/* Host fixtures only. No kernel build, no live registers. */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef uint32_t u32;
+enum typec_orientation { TYPEC_ORIENTATION_NONE, TYPEC_ORIENTATION_NORMAL,
+			 TYPEC_ORIENTATION_REVERSE };
+enum { UDPHY_MODE_USB = 1, UDPHY_MODE_DP = 2, UDPHY_MODE_DP_USB = 3 };
+enum { PHY_LANE_MUX_USB, PHY_LANE_MUX_DP };
+enum { PHY_AUX_DP_DATA_POL_NORMAL, PHY_AUX_DP_DATA_POL_INVERT };
+struct device { struct device *parent; const char *of_node; };
+struct rk_udphy {
+	const struct rk_udphy_cfg *cfgs;
+	bool usb_mux_pending, hs, flip, sw;
+	int mode, status, dp_lane_sel[4], lane_mux_sel[4];
+	int dp_aux_dout_sel, dp_aux_din_sel;
+};
+struct phy { struct device dev; struct rk_udphy *data; };
+struct dwc3 { struct device *dev; struct phy *usb3_generic_phy[1]; int num_usb3_ports; };
+struct typec_switch_dev { struct rk_udphy *data; };
+static bool isolated, locked, fail_write, fail_lock;
+static unsigned int pma, pipe_reg, starts, errors;
+#define DWC3_GUSB3PIPECTL_PHYSOFTRST (1U << 31)
+#define CMN_LANE_MUX_AND_EN_OFFSET 0x288
+#define CMN_DP_LANE_MUX_N(n) (1U << ((n) + 4))
+#define CMN_DP_LANE_MUX_ALL 0xf0
+#define CMN_DP_LANE_EN_ALL 0x0f
+#define CMN_DP_RSTN_OFFSET 0x38c
+#define CMN_DP_INIT_RSTN 1
+#define FIELD_PREP(mask, val) ((val) << __builtin_ctz(mask))
+#define typec_switch_get_drvdata(s) ((s)->data)
+#define phy_get_drvdata(p) ((p)->data)
+#define phy_reset(p) rk_udphy_usb3_reset(p)
+#define of_device_is_compatible(n, s) (!strcmp(n, s))
+#define device_property_present(d, p) true
+#define spin_lock_irqsave(l, f) do { (f) = 0; locked = true; } while (0)
+#define spin_unlock_irqrestore(l, f) do { (void)(f); locked = false; } while (0)
+#define dwc3_readl(d, r) pipe_reg
+#define dwc3_writel(d, r, v) (pipe_reg = (v))
+#define dev_err(...) (++errors)
+#define guard(t) ignore_lock
+#define ignore_lock(x) ((void)0)
+#define mutex_lock(x) ((void)0)
+#define mutex_unlock(x) ((void)0)
+#define gpiod_set_value_cansleep(...) ((void)0)
+#define rk_udphy_usb_bvalid_enable(...) ((void)0)
+#define rk_udphy_grfreg_write(...) ((void)cfg)
+#define rk_udphy_reset_deassert(...) ((void)0)
+#define regmap_multi_reg_write(...) 0
+#define rk_udphy_refclk_set(u) 0
+#define rk_udphy_status_check(u) (fail_lock ? -2 : 0)
+#define usleep_range(...) ((void)0)
+#define udelay(...) ((void)0)
+#define regmap_update_bits(map, addr, mask, v) update(addr, mask, v)
+
+static int update(unsigned int addr, unsigned int mask, unsigned int v)
+{
+	if (addr == 0x288) {
+		if (fail_write)
+			return -1;
+		pma = (pma & ~mask) | (v & mask);
+	}
+	return 0;
+}
+
+static int rk_udphy_u3_port_disable(struct rk_udphy *u, bool disable)
+{
+	assert(!locked && (pipe_reg & DWC3_GUSB3PIPECTL_PHYSOFTRST));
+	isolated = disable;
+	return 0;
+}
+
+static void rk_udphy_reset_assert_all(struct rk_udphy *u)
+{
+	assert(isolated && !locked);
+	starts++;
+}
+
+/* CALLBACKS */
+
+int main(void)
+{
+	struct rk_udphy u = { .sw = true, .status = UDPHY_MODE_USB, .mode = UDPHY_MODE_USB };
+	struct typec_switch_dev sw = { &u };
+	struct device controller = { .of_node = "rockchip,rk3588-dwc3" };
+	struct device provider = { .of_node = "rockchip,rk3588-usbdp-phy" };
+	struct phy phy = { .dev.parent = &provider, .data = &u };
+	struct dwc3 dwc = { &controller, { &phy }, 1 };
+
+	pipe_reg = 0x48;
+	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NORMAL);
+	dwc3_rk3588_prepare_host(&dwc);
+	assert(pma == 0xc0 && !isolated && starts == 1);
+	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NONE);
+	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NORMAL);
+	dwc3_rk3588_prepare_host(&dwc);
+	assert(starts == 1);
+	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_REVERSE);
+	assert(pma == 0xc0);
+	u.status |= UDPHY_MODE_DP;
+	dwc3_rk3588_prepare_host(&dwc);
+	u.status = UDPHY_MODE_USB;
+	u.hs = true;
+	dwc3_rk3588_prepare_host(&dwc);
+	assert(starts == 1 && !isolated);
+	u.hs = false;
+	dwc3_rk3588_prepare_host(&dwc);
+	assert(pma == 0x30 && !isolated && starts == 2 && errors == 0);
+	rk_udphy_orien_sw_set(&sw, TYPEC_ORIENTATION_NORMAL);
+	fail_write = true;
+	dwc3_rk3588_prepare_host(&dwc);
+	assert(pma == 0x30 && isolated && errors == 1 && pipe_reg == 0x48);
+	fail_write = false;
+	fail_lock = true;
+	dwc3_rk3588_prepare_host(&dwc);
+	assert(isolated && errors == 2 && pipe_reg == 0x48);
+	fail_lock = false;
+	dwc3_rk3588_prepare_host(&dwc);
+	assert(pma == 0xc0 && !isolated && errors == 2 && pipe_reg == 0x48);
+	return 0;
+}
