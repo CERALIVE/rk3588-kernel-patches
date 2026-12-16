@@ -6,7 +6,8 @@
 `0031`–`0039` (2026-09-03), `0040`–`0049` — the EDID streaming guard, AVI
 colorimetry, and the HDMI-RX audio v4 backport plus its four first-party deltas
 (2026-09-05, PR #16 / `d95a630`) — and `0050`, the pmdomain idle-request unwind
-(2026-09-12).
+(2026-09-12). `0051` covers HDMI-RX no-signal logging (2026-09-12) and
+`0052` through `0058` cover Type-C detection, idle PM and PD RX (2026-12-16).
 **Previous full sweep:** 2026-08-08, at the `v7.1.7` base.
 **Collabora window check, 2026-09-06 (2026-08-29 → 2026-09-06):** the
 `notes-for-rockchip-3588` GitLab commit API listed ten commits in the window and
@@ -176,7 +177,7 @@ a verified row from a skipped one.
 
 ## Current series members
 
-The active series now has 32 members across 51 slots. Ten standalone-rkvenc
+The active series now has 39 members across 58 slots. Ten standalone-rkvenc
 members moved byte-unchanged to `retired/` after `rk3588-media-island v2026.9.0`
 re-expressed their intent as maintained source and permanent tests. The nine
 island rows name the release components; their exact tag, commit and asset digest
@@ -218,7 +219,40 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0049` Rock HDMI-IN enable and codec dependency | `ceralive/` | `first-party-no-upstream` | Upstream covers Rock family and codec dependency | 2026-09-05 | Same shared card as Orange Pi |
 | `0050` pmdomain rockchip idle-request unwind | `ceralive/` | `first-party-no-upstream` | Mainline de-asserts the NIU idle request on the power-down error paths | 2026-09-12 | **Send upstream (linux-pm).** `rockchip_pd_power()` asserted the NIU idle request, then `goto out` on a power-down failure without unwinding it; the domain stays on, so the sole de-assert past the already-in-state fast path is unreachable for the boot and the block is left alive but unreachable. Adds `err_unidle:` — de-assert, then `rockchip_pmu_restore_qos()` only if that succeeded — and routes both power-down error paths to it, preserving the original `ret`. No `Fixes:` tag: the introducing commit predates v7.2 and the `drivers/soc/rockchip` → `drivers/pmdomain/rockchip` move and cannot be identified from a single-tag tree. **NOT the fix for the RGA2 SError** — tested as a candidate on a Rock 5B+ and lost 2 of 2 eligible runs; that crash was root-caused to the media island's `rga2_soft_reset()` AXI reset. Code-only; no board qualification claimed for the corrected error path |
 | `0051` hdmirx no-signal log level | `ceralive/` | `first-party-no-upstream` | Mainline stops logging an absent source at error level | 2026-09-12 | **Send upstream (linux-media).** `hdmirx_query_dv_timings()` logged `port has no link` and `signal is not locked` at `v4l2_err`; neither is an error — both are the resting state of an input with nothing plugged in, and each is already returned as `-ENOLINK`/`-ENOLCK`. Measured on an idle Orange Pi 5 Plus: **1476 of 1623** dmesg lines were the first message and 138 more the second — 99.5% of a 13-hour boot's entire kernel log from one polling path. Both sites become `v4l2_dbg(1, debug, …)` behind the driver's existing module parameter, which the file already uses in 62 places; return values and control flow are untouched. Matters beyond tidiness because `CONFIG_PSTORE_CONSOLE` rings a small reserved DRAM buffer: a repeated error-level message is precisely what evicts the pre-fault console the feature exists to preserve. |
+| `0052` FUSB302 default Rp search | `backports/` | `merged@7.5-rc1` (projected release) | Base restores requested current and detach threshold after default Rp search | 2026-12-16 | Arun Iyengar, `59e4dc9e1f8c034606d855d11271da62100bf038` in `usb-next`. [Screening](#fusb302-screening). |
+| `0053` RK3588 Type-C port 0 idle PM | `ceralive/` | `first-party-no-upstream` | Retire when the pinned kernel applies both orientations reliably without this policy and both boards pass the attach and sleep checks. | 2026-12-16 | Local DWC3 policy, not a PHY reset backport. See [qualification limits](../README.md#type-c-port-0). |
+| `0054` FUSB302 RX compatibility | `ceralive/` | `first-party-no-upstream` | Remove with the posted series or when the base provides its preimages | 2026-12-16 | Temporary SOP' context only, removed in 0058 |
+| `0055` FUSB302 frame recovery | `backports/` | `sent-v2` | Posting merges and the base absorbs it | 2026-12-16 | CRC validation and resynchronization, 1/6 |
+| `0056` FUSB302 drain | `backports/` | `sent-v2` | Posting merges and the base absorbs it | 2026-12-16 | Drain on PD interrupts, 2/6 |
+| `0057` FUSB302 startup | `backports/` | `sent-v2` | Posting merges and the base absorbs it | 2026-12-16 | Read before enabling replies, 3/6 |
+| `0058` FUSB302 SOP and RX corrections | `ceralive/` | `first-party-no-upstream` | Reassess with 0054 to 0057 when the base handles retry, teardown and startup | 2026-12-16 | [Local changes and limits](REBASE-v7.2.md#fusb302-rx-on-v72-2026-12-16) |
 <!-- current-series: end -->
+
+## FUSB302 screening
+
+Last checked: 2026-12-16. The default Rp change is in `usb-next`.
+Alexey Charkov's [November 27 series](https://lore.kernel.org/r/20261127-fusb302-getsourcecap-v2-0-6770eb1e7945@flipper.net)
+is still under review. Import the complete thread with `import-lore-series.py`
+in scratch (`--alias RX --slug fusb302-rx --expect-revision v2 --ordinal-start 55`).
+Copy only the first three patches and their canonical mail. No change to
+TCPM timers, IRQ scheduling or advertised source power.
+
+| Candidate | Decision | Evidence |
+|---|---|---|
+| [v3 1/2](https://lore.kernel.org/r/20261126-tcpm-attach-reboot-v3-1-1c97dfa5024a@gmail.com) | OUT | Re-arms a shortened TCPM delay. The captured Rock reset respected 100 ms. No driver dependency. |
+| [v3 2/2](https://lore.kernel.org/r/20261126-tcpm-attach-reboot-v3-2-1c97dfa5024a@gmail.com) | IN 0052 | v7.2 has the required helpers. Search at default Rp without changing the source capability. |
+| [v2 1/6](https://lore.kernel.org/r/20261127-fusb302-getsourcecap-v2-1-6770eb1e7945@flipper.net) | IN 0055 | [Acknowledged by Heikki Krogerus](https://lore.kernel.org/r/aw2C-H1tZrns4Chb@black.igk.intel.com/). Only SOP is enabled here. |
+| [v2 2/6](https://lore.kernel.org/r/20261127-fusb302-getsourcecap-v2-2-6770eb1e7945@flipper.net) | IN 0056 | Two interrupt flags can cover three frames. Renew the retry budget in 0058. |
+| [v2 3/6](https://lore.kernel.org/r/20261127-fusb302-getsourcecap-v2-3-6770eb1e7945@flipper.net) | IN 0057 | Keep unacknowledged traffic away from TCPM. See 0058 for remaining ambiguity. |
+| v2 4/6 | OUT | Changes IRQ scheduling and suspend handling. |
+| v2 5/6 | OUT | Software GoodCRC for Get_Source_Cap_Extended, not ordinary Source_Capabilities. |
+| v2 6/6 | OUT | Fast path for the excluded extended request. |
+
+Before release compare stock, candidate and stock on Rock 5B+ and Orange
+Pi 5 Plus. Check normal boot with the app, front power where supported,
+both plug faces, RØDE `19f7:0080`, Osmo Pocket 3, continuous mic use,
+stable 5 V, detach and the original `SNK_DEBOUNCED` stall. A powered boot
+alone does not prove camera enumeration. The combined series is unbooted.
 
 ## Retired Rock 5B+ Type-C preference
 

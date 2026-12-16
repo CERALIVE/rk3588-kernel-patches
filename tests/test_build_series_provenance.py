@@ -95,6 +95,23 @@ def sample_merged_patch(**overrides) -> bs.Patch:
 
 
 class TestLoreHeadersClaimNoIdentity(unittest.TestCase):
+    def test_rx_mail_preserves_post_signoff_and_cover_archive(self) -> None:
+        members = [p for p in lore_members() if "fusb302-rx-" in p.filename]
+        self.assertEqual(len(members), 3)
+        cover = "20261127-fusb302-getsourcecap-v2-0-6770eb1e7945@flipper.net"
+        for member in members:
+            mail = (ROOT / member.lore.canonical_mail).read_text(encoding="utf-8")
+            header, payload = bs.build_patch(member, [], pin()).split("\n---\n", 1)
+            self.assertIn(f"https://lore.kernel.org/all/{cover}/t.mbox.gz", header)
+            self.assertIn("From: Alexey Charkov <alchark@flipper.net>", header)
+            self.assertIn("Signed-off-by: Alexey Charkov <alchark@flipper.net>", header)
+            # Ignore hunk counts and context, never added or removed lines.
+            posted = mail[mail.index("diff --git "):].split("\n-- \n", 1)[0]
+            self.assertEqual(
+                [line for line in payload.splitlines() if line.startswith(("+", "-"))],
+                [line for line in posted.splitlines() if line.startswith(("+", "-"))],
+            )
+
     def test_a_rendered_lore_header_states_no_identity(self) -> None:
         rendered = bs.build_patch(
             sample_patch(filename=SOURCE_FIXTURE), [], pin()
@@ -153,6 +170,20 @@ class TestLoreHeadersClaimNoIdentity(unittest.TestCase):
 
 
 class TestMergedOutputIsUnperturbed(unittest.TestCase):
+    def test_fusb302_mailbox_carries_only_the_usb_next_driver_commit(self) -> None:
+        commit = "59e4dc9e1f8c034606d855d11271da62100bf038"
+        members = [p for p in bs.SERIES if p.provenance == commit]
+        self.assertEqual(len(members), 1)
+        header, payload = bs.build_patch(members[0], [], pin()).split("\n---\n", 1)
+        self.assertIn("From: Arun Iyengar <aiyengar1990@gmail.com>", header)
+        self.assertIn("Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>", header)
+        self.assertIn("Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>", header)
+        # Independent USB tree diff, not the local lane (which could drift in sync).
+        self.assertEqual(
+            hashlib.sha256(payload.encode()).hexdigest(),
+            "dee14ade88a85c18ba38c0c08a1821b6a90678649e802cc80ced2b48cf08deb2",
+        )
+
     def test_merged_backport_still_claims_its_commit(self) -> None:
         patch = sample_merged_patch()
         header = header_of(bs.build_patch(patch, [], pin()))

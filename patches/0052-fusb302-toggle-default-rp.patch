@@ -1,0 +1,69 @@
+From 59e4dc9e1f8c034606d855d11271da62100bf038 Mon Sep 17 00:00:00 2001
+From: Arun Iyengar <aiyengar1990@gmail.com>
+Date: Thu, 26 Nov 2026 09:19:22 +0000
+Subject: [PATCH 52/58] usb: typec: fusb302: Toggle with the default Rp current
+
+commit 59e4dc9e1f8c034606d855d11271da62100bf038 upstream.
+
+usb: typec: fusb302: Toggle with the default Rp current
+
+From Greg Kroah-Hartman's usb-next. Search at default Rp to
+avoid missing sinks, then restore the requested current on Rd.
+
+Fixes: c034a43e72dd ("staging: typec: Fairchild FUSB302 Type-c chip driver")
+Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>
+Reviewed-by: Heikki Krogerus <heikki.krogerus@linux.intel.com>
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+
+Backported into the CeraLive series for v7.2. Posted at
+https://lore.kernel.org/r/20261126-tcpm-attach-reboot-v3-2-1c97dfa5024a@gmail.com
+
+The source of record is backports/0052-fusb302-toggle-default-rp.patch; patches/ is
+generated from it by scripts/build-series.py, and
+scripts/verify-payload-parity.py holds it to the same added/removed-line
+parity the imported and first-party lanes get.
+
+ALREADY upstream: this is a backport, not a submission. No Signed-off-by is
+added here, because the DCO chain belongs to the original author and to
+whoever lands it on a stable tree -- the lore link above has the real one.
+
+---
+diff --git a/drivers/usb/typec/tcpm/fusb302.c b/drivers/usb/typec/tcpm/fusb302.c
+index 83c06cd..67f2993 100644
+--- a/drivers/usb/typec/tcpm/fusb302.c
++++ b/drivers/usb/typec/tcpm/fusb302.c
+@@ -97,6 +97,7 @@ struct fusb302_chip {
+ 	/* chip status */
+ 	enum toggling_mode toggling_mode;
+ 	enum src_current_status src_current_status;
++	enum src_current_status toggling_src_current;
+ 	bool intr_togdone;
+ 	bool intr_bc_lvl;
+ 	bool intr_comp_chng;
+@@ -977,10 +978,11 @@ static int tcpm_start_toggling(struct tcpc_dev *dev,
+ 	}
+ 
+ 	mutex_lock(&chip->lock);
+-	ret = fusb302_set_src_current(chip, cc_src_current[cc]);
++	chip->toggling_src_current = cc_src_current[cc];
++	ret = fusb302_set_src_current(chip, SRC_CURRENT_DEFAULT);
+ 	if (ret < 0) {
+ 		fusb302_log(chip, "unable to set src current %s, ret=%d",
+-			    typec_cc_status_name[cc], ret);
++			    typec_cc_status_name[TYPEC_CC_RP_DEF], ret);
+ 		goto done;
+ 	}
+ 	ret = fusb302_set_toggling(chip, mode);
+@@ -1425,6 +1427,12 @@ static int fusb302_handle_togdone_src(struct fusb302_chip *chip,
+ 			    typec_cc_status_name[cc2]);
+ 		return fusb302_set_toggling(chip, toggling_mode);
+ 	}
++	ret = fusb302_set_src_current(chip, chip->toggling_src_current);
++	if (ret < 0) {
++		fusb302_log(chip, "cannot set src current, ret=%d", ret);
++		return ret;
++	}
++	rd_mda = rd_mda_value[chip->src_current_status];
+ 	/* set polarity and pull_up, pull_down */
+ 	ret = fusb302_set_cc_polarity_and_pull(chip, cc_polarity, true, false);
+ 	if (ret < 0) {

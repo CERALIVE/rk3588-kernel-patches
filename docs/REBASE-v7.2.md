@@ -1,5 +1,48 @@
 # Rebase ledger — CeraLive target `v7.1.7` → `v7.2`
 
+## Type-C port 0 review revision on v7.2 (2026-12-16)
+
+First-party draft `0053` keeps the same controller match and zero-delay
+idle policy. The `core.h`, `drd.c` and `core.c` request and worker hunks
+preserve the distinction between an attached peripheral and the idle
+device default under the role lock. Only the former takes an attachment
+reference, before the same-mode return. The removal hunks drain work,
+release attachment and outstanding IRQ references, and skip port, event
+buffer, SUSPHY (`gadget.c`) and core hardware cleanup after failed resume.
+The worker error hunk clears the PM error only when the controller is
+suspended. A later request can then resume normally. Removal still checks
+its own resume result. The applied-tree fixture checks replug recovery
+and both removal outcomes; this is not board evidence.
+
+## FUSB302 RX on v7.2 (2026-12-16)
+
+Apply `0054` through `0058` together. The posted 1/6 and 3/6 remove
+lines from a newer SOP' receive path. A context-only rule cannot remove
+those deletions. `0054` supplies their preimages with an impossible
+masked token and a no-op disable. It never enables cable traffic.
+`0055` through `0057` preserve the imported payloads. The generator's
+existing final-context count repair applies to 2/6.
+
+`0058` removes the temporary dispatch, helper and token, retaining only
+the SOP token and mask. It also carries these tested local changes:
+
+* [Retry budget](https://lore.kernel.org/r/sashiko-outbox-237193@kernel.org):
+  clear on reset and exhaustion so a new interrupt gets a fresh budget.
+* Disable delayed work synchronously on probe unwind, removal and suspend
+  to prevent requeue. Enable on resume before checking an active receiver.
+* [Startup](https://lore.kernel.org/r/sashiko-outbox-237197@kernel.org):
+  read stale GCRCSENT before the final empty check to shorten the gap to
+  automatic replies. Turn those replies off if interrupt setup fails.
+  If the final drain is busy, queue a recheck only after successful enable
+  rather than flush packets the partner already considers delivered.
+  A busy transition itself can still force a flush. One status bit cannot
+  distinguish multiple unacknowledged packets or fragments mixed with new data.
+
+`scripts/apply.sh` runs `tests/fusb302-rx.sh` against pinned and applied
+workers. The original leaves Source_Capabilities unread when three frames
+share two flags. The applied worker must deliver all three in order.
+The register model does not simulate wire timing or qualify a board.
+
 ## Audio-stack adaptation on the same base — 2026-09-05
 
 The kernel pin remains unchanged. Audio v4 replaces `0005`/`0006`/`0017`;
