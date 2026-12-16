@@ -118,7 +118,8 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # Retiring ten members out of those first 30 slots does NOT reduce it: an N/41
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
-SERIES_TOTAL = 51
+# RK3588 Type-C idle power management takes 0052.
+SERIES_TOTAL = 52
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -1282,6 +1283,29 @@ SERIES += (
             "rather than a defect in the original author's reasoning.",
             "Intended for upstream submission to linux-media; retire when the",
             "base absorbs it.",
+        ),
+    ),
+    Patch(
+        filename="0052-rk3588-typec-idle-pm.patch",
+        ordinal=52,
+        subject="usb: dwc3: suspend idle RK3588 Type-C port 0 between attachments",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Wed, 16 Dec 2026 00:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "TCPM records orientation before requesting a role, but the",
+            "USBDP PHY writes its lane map at initialization. Let the idle",
+            "device role release the PHY without a timer so the next resume",
+            "can initialize it with the current map. The peripheral default",
+            "is set by dwc3_setup_role_switch() before queuing role work.",
+            "",
+            "A failed resume can leave clocks off. Skip role changes then;",
+            "the existing out path balances get_sync even on failure.",
+            "",
+            "First-party policy inspired by the Rockchip BSP. Only the",
+            "equivalent runtime settings were tested on one Rock 5B+.",
+            "This requires a completed idle suspend, not just a detach.",
         ),
     ),
 )
