@@ -158,8 +158,11 @@ that its runtime behavior has already shipped.
 `fc000000.usb` in OTG mode with a peripheral-default role switch and an
 orientation-switching PHY. TCPM records orientation before requesting a role.
 After a completed idle suspend, resume initializes the PHY with that lane map.
-If resume fails, the role worker releases its reference without touching
-controller registers. This does not recover a latched PM error.
+An explicit peripheral attachment holds one PM reference through enumeration
+until detach, role change or removal. The detached device default holds none.
+If resume fails, the role worker skips register access. Removal still drains
+work and frees the gadget and buffers without repeating hardware shutdown
+on the unclocked device. This does not recover a latched PM error.
 
 Only the equivalent runtime settings were tested on one stock Rock 5B+:
 the reversed USB 3 adapter enumerated with video and audio and physical
@@ -168,7 +171,7 @@ and Orange Pi 5 Plus, check cold boot empty and already attached in each
 orientation, USB 3 speed and capture, USB 2, fast replugs, gadget enumeration,
 DisplayPort coexistence and system sleep/resume both idle and attached.
 An early attach or rapid replug can beat suspend even without a timer.
-A connected gadget blocks suspend; check the window before connection too.
+Check gadget enumeration before the first USB reset as well as transfers.
 DisplayPort may keep the shared PHY powered.
 
 ## Layout

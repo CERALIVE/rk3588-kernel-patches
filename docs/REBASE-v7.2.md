@@ -1,5 +1,16 @@
 # Rebase ledger — CeraLive target `v7.1.7` → `v7.2`
 
+## Type-C port 0 review revision on v7.2 (2026-12-16)
+
+First-party draft `0052` keeps the same controller match and zero-delay
+idle policy. The `core.h`, `drd.c` and `core.c` request and worker hunks
+preserve the distinction between an attached peripheral and the idle
+device default under the role lock. Only the former takes an attachment
+reference, before the same-mode return. The removal hunks drain work,
+release attachment and outstanding IRQ references, and skip port, event
+buffer, SUSPHY (`gadget.c`) and core hardware cleanup after failed resume.
+The applied-tree fixture checks both lifecycles; this is not board evidence.
+
 ## Audio-stack adaptation on the same base — 2026-09-05
 
 The kernel pin remains unchanged. Audio v4 replaces `0005`/`0006`/`0017`;
