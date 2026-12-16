@@ -162,17 +162,25 @@ An explicit peripheral attachment holds one PM reference through enumeration
 until detach, role change or removal. The detached device default holds none.
 If resume fails, the role worker skips register access. Removal still drains
 work and frees the gadget and buffers without repeating hardware shutdown
-on the unclocked device. This does not recover a latched PM error.
+on the unclocked device. After a failed resume leaves the controller
+suspended, the worker clears the PM error so the next role request can
+retry. It does not retry the failed attachment in a loop.
 
 Only the equivalent runtime settings were tested on one stock Rock 5B+:
 the reversed USB 3 adapter enumerated with video and audio and physical
 replugs worked both ways. **The patch is not board-qualified.** On Rock 5B+
 and Orange Pi 5 Plus, check cold boot empty and already attached in each
-orientation, USB 3 speed and capture, USB 2, fast replugs, gadget enumeration,
-DisplayPort coexistence and system sleep/resume both idle and attached.
+orientation, USB 3 speed and capture, USB 2, fast replugs and the product
+image with Type-C policy enabled. Test system sleep separately if authorized.
 An early attach or rapid replug can beat suspend even without a timer.
-Check gadget enumeration before the first USB reset as well as transfers.
-DisplayPort may keep the shared PHY powered.
+CeraLive configures no USB gadget. Check PC enumeration only as a separate
+kernel regression test with a deliberately configured gadget. Both board
+trees disable `dp0`; requalify shared PHY use if it is enabled.
+
+Never read PHY registers while suspended. Only inspect PMA while
+`runtime_status=active` and `pclk_usbdpphy0` is enabled. DWC3 debugfs reads
+can wake the controller and change timing. Setting `power/control=on` on
+`fc000000.usb` disables runtime suspend for comparison; restore `auto`.
 
 ## Layout
 

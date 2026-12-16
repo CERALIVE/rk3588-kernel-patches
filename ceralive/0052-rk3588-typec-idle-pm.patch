@@ -20,7 +20,7 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
  static void __dwc3_set_mode(struct work_struct *work)
  {
  	struct dwc3 *dwc = work_to_dwc(work);
-@@ -169,14 +181,31 @@ static void __dwc3_set_mode(struct work_struct *work)
+@@ -169,14 +181,34 @@ static void __dwc3_set_mode(struct work_struct *work)
  	int ret;
  	u32 reg;
  	u32 desired_dr_role;
@@ -43,6 +43,9 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
 +		}
 +		if (ret < 0) {
 +			dev_err(dwc->dev, "cannot resume for role change: %d\n", ret);
++			/* Clear the resume error so the next role request can retry. */
++			if (pm_runtime_suspended(dwc->dev))
++				pm_runtime_set_suspended(dwc->dev);
 +			goto out;
 +		}
 +		if (attached && !dwc->typec_device_held) {
@@ -53,7 +56,7 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
  
  	if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_OTG)
  		dwc3_otg_update(dwc, 0);
-@@ -287,7 +316,7 @@ out:
+@@ -287,7 +319,7 @@ out:
  	mutex_unlock(&dwc->mutex);
  }
  
@@ -62,7 +65,7 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
  {
  	unsigned long flags;
  
-@@ -296,11 +325,17 @@ void dwc3_set_mode(struct dwc3 *dwc, u32 mode)
+@@ -296,11 +328,17 @@ void dwc3_set_mode(struct dwc3 *dwc, u32 mode)
  
  	spin_lock_irqsave(&dwc->lock, flags);
  	dwc->desired_dr_role = mode;
@@ -80,7 +83,7 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
  u32 dwc3_core_fifo_space(struct dwc3_ep *dep, u8 type)
  {
  	struct dwc3		*dwc = dep->dwc;
-@@ -1681,7 +1716,8 @@ static void dwc3_core_exit_mode(struct dwc3 *dwc)
+@@ -1681,7 +1719,8 @@ static void dwc3_core_exit_mode(struct dwc3 *dwc)
  	}
  
  	/* de-assert DRVVBUS for HOST and OTG mode */
@@ -90,7 +93,7 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
  }
  
  static void dwc3_get_software_properties(struct dwc3 *dwc,
-@@ -2348,6 +2384,12 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
+@@ -2348,6 +2387,12 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
  			goto err_exit_debugfs;
  	}
  
@@ -103,7 +106,7 @@ diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
  	pm_runtime_put(dev);
  
  	dma_set_max_seg_size(dev, UINT_MAX);
-@@ -2409,11 +2451,29 @@ static int dwc3_probe(struct platform_device *pdev)
+@@ -2409,11 +2454,29 @@ static int dwc3_probe(struct platform_device *pdev)
  void dwc3_core_remove(struct dwc3 *dwc)
  {
 -	pm_runtime_get_sync(dwc->dev);

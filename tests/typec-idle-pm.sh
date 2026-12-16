@@ -89,7 +89,9 @@ static void access_core(void)
 #define dev_set_drvdata(d,p) ((void)0)
 #define pm_runtime_disable(d) ((void)0)
 #define pm_runtime_dont_use_autosuspend(d) ((void)0)
-#define pm_runtime_set_suspended(d) ((void)0)
+static bool latched;
+#define pm_runtime_suspended(d) latched
+#define pm_runtime_set_suspended(d) (latched = false)
 #define of_device_is_compatible(n, s) ((n) && !strcmp(n, s))
 #define device_property_present(d, s) of_device_is_compatible((d)->of_node, s)
 static int delay, result, refs;
@@ -100,6 +102,10 @@ static int pm_runtime_get_sync(struct device *dev)
 {
 	assert(dev);
 	refs++;
+	if (latched)
+		return -1;
+	if (result < 0)
+		latched = true;
 	return result;
 }
 #define pm_runtime_put_autosuspend(d) assert(--refs >= 0)
@@ -135,7 +141,26 @@ static void drain(struct dwc3 *dwc)
 	dwc->drd_work.queued = false;
 	__dwc3_set_mode(&dwc->drd_work);
 }
-static void removal(struct dwc3 dwc, bool fail, bool irq)
+static void recovery(struct dwc3 dwc)
+{
+	dwc.current_dr_role = DWC3_GCTL_PRTCAP_DEVICE;
+	dwc.gadget = true;
+	result = -1;
+	offline = true;
+	notify(&dwc, USB_ROLE_HOST);
+	drain(&dwc);
+	assert(!refs && dwc.current_dr_role == DWC3_GCTL_PRTCAP_DEVICE);
+
+	/* The PHY is healthy again, but a latched PM error still rejects get_sync. */
+	result = 0;
+	offline = false;
+	notify(&dwc, USB_ROLE_NONE);
+	drain(&dwc);
+	notify(&dwc, USB_ROLE_HOST);
+	drain(&dwc);
+	assert(!refs && dwc.current_dr_role == DWC3_GCTL_PRTCAP_HOST);
+}
+static void removal(struct dwc3 dwc, bool fail, bool irq, bool retry_ok)
 {
 	dwc.current_dr_role = DWC3_GCTL_PRTCAP_DEVICE;
 	dwc.gadget = dwc.role_sw = true;
@@ -144,6 +169,10 @@ static void removal(struct dwc3 dwc, bool fail, bool irq)
 	notify(&dwc, USB_ROLE_DEVICE);
 	drain(&dwc);
 	assert(refs == (fail ? 0 : 1));
+	if (retry_ok) {
+		offline = false;
+		result = 0;
+	}
 	if (irq) {
 		dwc.pending_events = true;
 		refs++;
@@ -154,7 +183,7 @@ static void removal(struct dwc3 dwc, bool fail, bool irq)
 	dwc3_core_remove(&dwc);
 	assert(!refs && !dwc.pending_events && !dwc.drd_work.queued);
 	assert(removed && released && endpoints && events && unregistered && debug_removed);
-	assert(fail ? hardware == 0 : hardware == 4);
+	assert(offline ? hardware == 0 : hardware == 4);
 	offline = false;
 }
 static void attachment(struct dwc3 dwc)
@@ -202,9 +231,11 @@ static void check(struct dwc3 dwc, bool target)
 	assert(allowed == target);
 	assert(delay == (target ? 0 : 5000));
 	for (result = -1; result <= 1; result++) {
+		latched = false;
 		dwc.current_dr_role = DWC3_GCTL_PRTCAP_DEVICE;
 		dwc.desired_dr_role = DWC3_GCTL_PRTCAP_HOST;
 		drain(&dwc);
+		assert(latched == (!target && result < 0));
 		assert((dwc.current_dr_role == DWC3_GCTL_PRTCAP_HOST) ==
 		       (!target || result >= 0));
 		assert(refs == 0);
@@ -218,10 +249,12 @@ int main(void)
 	struct dwc3 port = { .dev = &controller, .usb3_generic_phy = { &phy },
 			     .xhci_resources = {{0xfc000000}}, .dr_mode = USB_DR_MODE_OTG,
 			     .role_switch_default_mode = USB_DR_MODE_PERIPHERAL };
+	recovery(port);
 	check(port, true);
-	removal(port, true, false);
-	removal(port, true, true);
-	removal(port, false, false);
+	removal(port, true, false, false);
+	removal(port, true, true, false);
+	removal(port, true, false, true);
+	removal(port, false, false, false);
 	attachment(port);
 	struct dwc3 other = port;
 	other.xhci_resources[0].start = 0xfc400000;

@@ -9,7 +9,10 @@ device default under the role lock. Only the former takes an attachment
 reference, before the same-mode return. The removal hunks drain work,
 release attachment and outstanding IRQ references, and skip port, event
 buffer, SUSPHY (`gadget.c`) and core hardware cleanup after failed resume.
-The applied-tree fixture checks both lifecycles; this is not board evidence.
+The worker error hunk clears the PM error only when the controller is
+suspended. A later request can then resume normally. Removal still checks
+its own resume result. The applied-tree fixture checks replug recovery
+and both removal outcomes; this is not board evidence.
 
 ## Audio-stack adaptation on the same base — 2026-09-05
 
