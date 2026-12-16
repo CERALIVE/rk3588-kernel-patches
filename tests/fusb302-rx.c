@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -10,17 +11,31 @@ typedef uint8_t u8;
 typedef uint16_t u16;
 typedef unsigned int ktime_t;
 struct pd_message { u16 header; u8 payload[28]; };
-struct work_struct { int unused; };
+struct work_struct { void (*run)(struct work_struct *); };
+struct delayed_work {
+	struct work_struct work;
+	bool pending, disabled;
+	unsigned delay_us;
+};
+struct tcpc_dev { int unused; };
+struct device { struct fusb302_chip *driver_data; };
+struct i2c_client { struct fusb302_chip *chip; };
 struct fusb302_chip {
 	struct work_struct irq_work;
+	struct delayed_work rx_recheck, bc_lvl_handler;
+	struct tcpc_dev tcpc_dev;
+	bool pd_rx_on, auto_goodcrc;
+	bool irq_suspended, irq_while_suspended;
 	bool rx_discard, rx_resync, rx_buf_only, rx_start_pending;
 	bool intr_togdone, intr_comp_chng, intr_bc_lvl, vbus_present;
 	u8 rx_buf[35], rx_len;
 	unsigned int rx_rechecks;
-	int cc1, cc2, tcpm_port;
+	int cc1, cc2;
+	struct fusb302_chip *tcpm_port;
+	bool unregistered;
 };
 static u8 fifo[80], regs[256];
-static int used, calls, scheduled, busy, fail, on_packet;
+static int used, calls, scheduled, busy, fail, on_packet, interrupt_error;
 static u16 delivered[20];
 #define BIT(n) (1U << (n))
 #define GENMASK(h,l) ((0xffU << (l)) & 0xffU)
@@ -31,9 +46,21 @@ static u16 delivered[20];
 #define PD_CTRL_GOOD_CRC 1
 #define TCPC_TX_SUCCESS 0
 #define TYPEC_CC_OPEN 0
-#define container_of(w,t,m) ((t *)(w))
+#define container_of(w,t,m) ((t *)((char *)(w) - offsetof(t, m)))
 #define mutex_lock(p) ((void)0)
 #define mutex_unlock(p) ((void)0)
+#define spin_lock_irqsave(l,f) ((f) = 0)
+#define spin_unlock_irqrestore(l,f) ((void)(f))
+#define flush_work(w) ((void)0)
+#define schedule_work(w) assert(0)
+#define i2c_get_clientdata(client) ((client)->chip)
+#define disable_irq_wake(irq) ((void)0)
+#define free_irq(irq,c) ((void)0)
+#define cancel_work_sync(w) ((void)0)
+#define cancel_delayed_work_sync(d) ((d)->pending = false)
+#define fwnode_handle_put(node) ((void)0)
+#define destroy_workqueue(q) ((void)0)
+#define fusb302_debugfs_exit(c) ((void)0)
 #define enable_irq(p) ((void)0)
 #define fusb302_log(...) ((void)0)
 #define tcpm_vbus_change(p) assert(0)
@@ -42,7 +69,41 @@ static u16 delivered[20];
 #define fusb302_handle_togdone(c) (-1)
 #define fusb302_pd_reset(c) (-1)
 #define fusb302_pd_rx_flush(c) (-1)
-#define mod_delayed_work(...) scheduled++
+#define fusb302_pd_tx_flush(c) 0
+#define fusb302_pd_set_interrupts(c,on) interrupt_error
+#define INIT_DELAYED_WORK(d,fn) ((d)->work.run = (fn))
+#define usecs_to_jiffies(us) (us)
+#define msecs_to_jiffies(ms) (assert(0), 0U)
+#define mod_delayed_work(q,d,delay) enqueue(d,delay)
+static void enqueue(struct delayed_work *d, unsigned delay_us) {
+	if (d->disabled)
+		return;
+	d->pending = true;
+	d->delay_us = delay_us;
+	scheduled++;
+}
+static void run_pending(struct delayed_work *d) {
+	assert(d->pending && !d->disabled && d->work.run);
+	d->pending = false;
+	d->work.run(&d->work);
+}
+static void disable_delayed_work_sync(struct delayed_work *d) {
+	d->pending = false;
+	d->disabled = true;
+}
+static void enable_delayed_work(struct delayed_work *d) {
+	assert(d->disabled);
+	d->disabled = false;
+}
+static void tcpm_unregister_port(struct fusb302_chip *port) {
+	struct delayed_work *rx = &port->rx_recheck;
+
+	/* A late requeue must already be impossible before TCPM goes away. */
+	assert(!rx->pending);
+	enqueue(rx, 0);
+	assert(!rx->pending);
+	port->unregistered = true;
+}
 #define usleep_range(a,b) ((void)0)
 #define ktime_us_delta(a,b) ((a)-(b))
 #define tcpm_pd_receive(p,m,t) (delivered[calls++] = (m)->header)
@@ -73,6 +134,7 @@ static void packet(u16 h) {
 	used += n+4;
 }
 static int fusb302_pd_set_auto_goodcrc(struct fusb302_chip *c, bool on) {
+	c->auto_goodcrc = on;
 	if (on && on_packet) {
 		packet(0x13a1);
 		regs[FUSB_REG_INTERRUPTB]=on_packet>=2;
@@ -116,6 +178,70 @@ static void irq(struct fusb302_chip *c, bool tx) {
 	regs[FUSB_REG_INTERRUPTB]=FUSB_REG_INTERRUPTB_GCRCSENT;
 	fusb302_irq_work(&c->irq_work);
 }
+static void deferred_start(void) {
+	struct fusb302_chip c = {};
+	struct delayed_work *rx = &c.rx_recheck;
+	int before = calls;
+
+	init_rx(&c);
+	busy = scheduled = 0;
+	on_packet = 3; /* CC becomes busy after the acknowledged startup frame. */
+	interrupt_error = -EIO;
+	assert(tcpm_set_pd_rx(&c.tcpc_dev, true) == -EIO);
+	assert(c.rx_start_pending && !c.auto_goodcrc && !c.pd_rx_on);
+	assert(!scheduled && !rx->pending);
+
+	busy = interrupt_error = 0;
+	assert(!tcpm_set_pd_rx(&c.tcpc_dev, true));
+	assert(c.pd_rx_on && c.auto_goodcrc && calls == before + 2);
+	assert(scheduled == 1 && rx->pending && rx->delay_us == 2000);
+	packet(0x01a3);
+	run_pending(rx);
+	assert(rx->pending && scheduled == 2 && used == 7 && calls == before + 2);
+	busy = on_packet = 0;
+	run_pending(rx);
+	assert(!rx->pending && !used && calls == before + 3);
+	assert(delivered[before + 2] == 0x01a3);
+	puts("PASS startup rollback, deferred scheduling and busy callback retry");
+}
+static void lifecycle(void) {
+	struct fusb302_chip c = {};
+	struct device dev = { &c };
+	struct i2c_client client = { &c };
+	struct delayed_work *rx = &c.rx_recheck;
+	int before = calls;
+
+	init_rx(&c);
+	assert(!fusb302_pm_suspend(&dev));
+	assert(!fusb302_pm_resume(&dev));
+	assert(!rx->pending && !rx->disabled);
+
+	assert(!tcpm_set_pd_rx(&c.tcpc_dev, true));
+	assert(!rx->pending);
+	busy = 1;
+	packet(0x01a3);
+	irq(&c, false);
+	assert(rx->pending && used == 7);
+	assert(!fusb302_pm_suspend(&dev));
+	assert(c.irq_suspended && !rx->pending);
+	enqueue(rx, 0);
+	assert(!rx->pending && used == 7 && calls == before);
+	busy = 0;
+	assert(!fusb302_pm_resume(&dev));
+	assert(!c.irq_suspended && rx->pending && !rx->delay_us);
+	run_pending(rx);
+	assert(!used && !rx->pending && calls == before + 1);
+	assert(delivered[before] == 0x01a3);
+
+	busy = 1;
+	packet(0x13a1);
+	irq(&c, false);
+	assert(rx->pending);
+	c.tcpm_port = &c;
+	fusb302_remove(&client);
+	assert(c.unregistered && !rx->pending && calls == before + 1 && used == 11);
+	puts("PASS suspended requeue blocked, active-only resume drain, removal quiescent");
+}
 int main(void) {
 	struct fusb302_chip c={};
 	regs[FUSB_REG_INTERRUPTA]=FUSB_REG_INTERRUPTA_TX_SUCCESS;
@@ -158,4 +284,6 @@ int main(void) {
 	assert(!fusb302_pd_rx_start(&c) && calls==7 && c.rx_start_pending);
 	puts("PASS post-enable CC busy deferred without flushing");
 	puts("PASS coalesced GoodCRC/Accept/caps, stale flag, CRC recovery, max frame, busy budget/reset, I/O error, SOP only, startup discard/ACK");
+	deferred_start();
+	lifecycle();
 }
