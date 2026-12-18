@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Wed, 16 Dec 2026 00:00:00 +0000
+Subject: [PATCH 54/58] usb: typec: fusb302: bridge v7.2 to the posted RX series
+
+The posted diffs remove lines from a newer SOP' implementation.
+Supply the preimages without enabling cable messages: the masked
+token cannot equal 0xff and disabling SOP' needs no operation.
+0058 removes these temporary lines. Apply the entire series.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0054-fusb302-rx-v72-context.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive device tree only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/usb/typec/tcpm/fusb302.c b/drivers/usb/typec/tcpm/fusb302.c
+index 733163e..2f20fe0 100644
+--- a/drivers/usb/typec/tcpm/fusb302.c
++++ b/drivers/usb/typec/tcpm/fusb302.c
+@@ -69,6 +69,11 @@ static const u8 rd_mda_value[] = {
+ 	[SRC_CURRENT_HIGH] = 61,	/* 2604mV */
+ };
+ 
++#define FUSB302_RX_TKN_MASK	GENMASK(7, 5)
++#define FUSB302_RX_TKN_SOP	0xe0
++/* Outside the masked range: never match SOP' on this base. */
++#define FUSB302_RX_TKN_SOP1	0xff
++
+ #define LOG_BUFFER_ENTRIES	1024
+ #define LOG_BUFFER_ENTRY_SIZE	128
+ 
+@@ -796,6 +801,11 @@ static int fusb302_pd_tx_flush(struct fusb302_chip *chip)
+ 				    FUSB_REG_CONTROL0_TX_FLUSH);
+ }
+ 
++/* Compatibility for the posted RX series. v7.2 never enables SOP'. */
++static void fusb302_pd_set_sop_prime(struct fusb302_chip *chip, bool on)
++{
++}
++
+ static int fusb302_pd_rx_flush(struct fusb302_chip *chip)
+ {
+ 	return fusb302_i2c_set_bits(chip, FUSB_REG_CONTROL1,
+@@ -849,6 +859,8 @@ static int tcpm_set_pd_rx(struct tcpc_dev *dev, bool on)
+ 		goto done;
+ 	}
+ 
++	if (!on)
++		fusb302_pd_set_sop_prime(chip, false);
+ 	ret = fusb302_pd_rx_flush(chip);
+ 	if (ret < 0) {
+ 		fusb302_log(chip, "cannot flush pd rx buffer, ret=%d", ret);
+@@ -1483,6 +1495,8 @@ static int fusb302_pd_read_message(struct fusb302_chip *chip,
+ 	 */
+ 	if ((!len) && (pd_header_type_le(msg->header) == PD_CTRL_GOOD_CRC))
+ 		tcpm_pd_transmit_complete(chip->tcpm_port, TCPC_TX_SUCCESS);
++	else if ((token & FUSB302_RX_TKN_MASK) == FUSB302_RX_TKN_SOP1)
++		tcpm_pd_receive(chip->tcpm_port, msg, TCPC_TX_SOP_PRIME);
+ 	else
+ 		tcpm_pd_receive(chip->tcpm_port, msg, TCPC_TX_SOP);
+ 

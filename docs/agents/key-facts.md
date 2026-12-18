@@ -229,8 +229,9 @@ begin at the actual next ordinal, `0031`, and end at `0039`; no retired slot was
 reused and `0004` remains visible. Ten standalone-rkvenc members plus the earlier
 `0007` and `0023`–`0025` retirements leave fourteen burned slots. With the `0040`
 EDID guard, `0041` AVI colorimetry, audio v4 migration (`0042`–`0049`, retiring
-`0005`/`0006`/`0017`) and the `0050` pmdomain idle-request unwind, that yields
-**32 active members across 50 slots**.
+`0005`/`0006`/`0017`), `0050` pmdomain idle-request unwind, `0051` no-signal
+logging, `0029` retirement and the Type-C changes (`0052` through `0058`), that yields
+**39 active members across 58 slots**.
 `SERIES_TOTAL` is the slot ceiling, never the
 member count, and retirement never shrinks it.
 

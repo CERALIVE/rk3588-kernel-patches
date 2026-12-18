@@ -1,0 +1,196 @@
+diff --git a/drivers/usb/typec/tcpm/fusb302.c b/drivers/usb/typec/tcpm/fusb302.c
+index f49a8f6..0c06169 100644
+--- a/drivers/usb/typec/tcpm/fusb302.c
++++ b/drivers/usb/typec/tcpm/fusb302.c
+@@ -71,11 +71,6 @@ static const u8 rd_mda_value[] = {
+ 	[SRC_CURRENT_HIGH] = 61,	/* 2604mV */
+ };
+ 
+-#define FUSB302_RX_TKN_MASK	GENMASK(7, 5)
+-#define FUSB302_RX_TKN_SOP	0xe0
+-/* Outside the masked range: never match SOP' on this base. */
+-#define FUSB302_RX_TKN_SOP1	0xff
+-
+ #define LOG_BUFFER_ENTRIES	1024
+ #define LOG_BUFFER_ENTRY_SIZE	128
+ 
+@@ -83,6 +78,8 @@ static const u8 rd_mda_value[] = {
+ #define FUSB302_RX_MSG_MAX	(1 + 2 + PD_MAX_PAYLOAD * 4 + 4)
+ /* The size of the RX FIFO */
+ #define FUSB302_RX_FIFO_LEN	80
++#define FUSB302_RX_TKN_MASK	GENMASK(7, 5)
++#define FUSB302_RX_TKN_SOP	0xe0
+ 
+ struct fusb302_chip {
+ 	struct device *dev;
+@@ -137,6 +134,7 @@ struct fusb302_chip {
+ 	bool rx_buf_only;
+ 	/* Drop the messages read: no GoodCRC went out for them */
+ 	bool rx_discard;
++	bool rx_start_pending;
+ 	bool vbus_present;
+ 	enum typec_cc_polarity cc_polarity;
+ 	enum typec_cc_status cc1;
+@@ -826,11 +824,6 @@ static int fusb302_pd_tx_flush(struct fusb302_chip *chip)
+ 				    FUSB_REG_CONTROL0_TX_FLUSH);
+ }
+ 
+-/* Compatibility for the posted RX series. v7.2 never enables SOP'. */
+-static void fusb302_pd_set_sop_prime(struct fusb302_chip *chip, bool on)
+-{
+-}
+-
+ static int fusb302_pd_rx_flush(struct fusb302_chip *chip)
+ {
+ 	return fusb302_i2c_set_bits(chip, FUSB_REG_CONTROL1,
+@@ -846,6 +839,7 @@ static void fusb302_pd_rx_reset(struct fusb302_chip *chip, bool cut_short)
+ {
+ 	chip->rx_len = 0;
+ 	chip->rx_resync = cut_short;
++	chip->rx_rechecks = 0;
+ }
+ 
+ static int fusb302_pd_set_auto_goodcrc(struct fusb302_chip *chip, bool on)
+@@ -898,7 +892,6 @@ static int tcpm_set_pd_rx(struct tcpc_dev *dev, bool on)
+ 	}
+ 
+ 	if (!on) {
+-		fusb302_pd_set_sop_prime(chip, false);
+ 		/* What this cuts short is read out and dropped on the way on */
+ 		ret = fusb302_pd_rx_flush(chip);
+ 		if (ret < 0) {
+@@ -922,12 +915,17 @@ static int tcpm_set_pd_rx(struct tcpc_dev *dev, bool on)
+ 	}
+ 	ret = fusb302_pd_set_interrupts(chip, on);
+ 	if (ret < 0) {
++		if (on)
++			fusb302_pd_set_auto_goodcrc(chip, false);
+ 		fusb302_log(chip, "cannot turn %s pd interrupts, ret=%d",
+ 			    str_on_off(on), ret);
+ 		goto done;
+ 	}
+ 
+ 	chip->pd_rx_on = on;
++	if (on && chip->rx_start_pending)
++		mod_delayed_work(chip->wq, &chip->rx_recheck,
++				 usecs_to_jiffies(2000));
+ 	fusb302_log(chip, "pd := %s", str_on_off(on));
+ done:
+ 	mutex_unlock(&chip->lock);
+@@ -1504,7 +1502,7 @@ static bool fusb302_pd_rx_is_token(u8 byte)
+ {
+ 	byte &= FUSB302_RX_TKN_MASK;
+ 
+-	return byte == FUSB302_RX_TKN_SOP || byte == FUSB302_RX_TKN_SOP1;
++	return byte == FUSB302_RX_TKN_SOP;
+ }
+ 
+ /* FIFO bytes taken by the message whose token is at rx_buf[off] */
+@@ -1585,7 +1583,6 @@ static int fusb302_pd_read_message(struct fusb302_chip *chip)
+ 	struct pd_message msg = {};
+ 	int dropped = 0;
+ 	int len, off, ret;
+-	u8 token;
+ 
+ 	for (;;) {
+ 		/*
+@@ -1644,7 +1641,6 @@ static int fusb302_pd_read_message(struct fusb302_chip *chip)
+ 	}
+ 
+ 	chip->rx_resync = false;
+-	token = chip->rx_buf[0];
+ 	memcpy(&msg, chip->rx_buf + 1, len - 5);
+ 	fusb302_pd_rx_drop(chip, len);
+ 	len -= 7;
+@@ -1669,8 +1665,6 @@ static int fusb302_pd_read_message(struct fusb302_chip *chip)
+ 	 */
+ 	if (!len && pd_header_type_le(msg.header) == PD_CTRL_GOOD_CRC)
+ 		tcpm_pd_transmit_complete(chip->tcpm_port, TCPC_TX_SUCCESS);
+-	else if ((token & FUSB302_RX_TKN_MASK) == FUSB302_RX_TKN_SOP1)
+-		tcpm_pd_receive(chip->tcpm_port, &msg, TCPC_TX_SOP_PRIME);
+ 	else
+ 		tcpm_pd_receive(chip->tcpm_port, &msg, TCPC_TX_SOP);
+ out:
+@@ -1792,8 +1786,10 @@ static int fusb302_pd_rx_drain(struct fusb302_chip *chip)
+ 	if (chip->rx_rechecks++ < FUSB302_CC_BUSY_RECHECKS)
+ 		mod_delayed_work(chip->wq, &chip->rx_recheck,
+ 				 usecs_to_jiffies(FUSB302_CC_BUSY_MAX_US));
+-	else
++	else {
++		chip->rx_rechecks = 0;
+ 		fusb302_log(chip, "CC stays busy, RX FIFO left for the next interrupt");
++	}
+ 
+ 	return 0;
+ }
+@@ -1831,7 +1827,12 @@ static int fusb302_pd_rx_start(struct fusb302_chip *chip)
+ 	u8 status1, interruptb;
+ 	int ret, i;
+ 
++	chip->rx_start_pending = false;
+ 	chip->rx_discard = true;
++	/* Clear the stale indication before the last empty check. */
++	ret = fusb302_i2c_read(chip, FUSB_REG_INTERRUPTB, &interruptb);
++	if (ret < 0)
++		goto out;
+ 	for (i = 0; i < FUSB302_RX_DISCARD_TRIES; i++) {
+ 		ret = fusb302_pd_read_messages(chip);
+ 		if (ret < 0)
+@@ -1851,11 +1852,6 @@ static int fusb302_pd_rx_start(struct fusb302_chip *chip)
+ 		fusb302_pd_rx_reset(chip, true);
+ 	}
+ 
+-	/* Clear GCRCSENT: nothing sends GoodCRCs yet */
+-	ret = fusb302_i2c_read(chip, FUSB_REG_INTERRUPTB, &interruptb);
+-	if (ret < 0)
+-		goto out;
+-
+ 	ret = fusb302_pd_set_auto_goodcrc(chip, true);
+ 	if (ret < 0)
+ 		goto out;
+@@ -1892,6 +1888,11 @@ static int fusb302_pd_rx_start(struct fusb302_chip *chip)
+ 			goto out;
+ 	}
+ 	ret = fusb302_pd_read_messages(chip);
++	/* Past the ambiguous packet, do not flush acknowledged traffic. */
++	if (ret > 0) {
++		chip->rx_start_pending = true;
++		ret = 0;
++	}
+ out:
+ 	if (ret > 0) {
+ 		/*
+@@ -2209,6 +2210,7 @@ static int fusb302_probe(struct i2c_client *client)
+ 	return 0;
+ 
+ tcpm_unregister_port:
++	disable_delayed_work_sync(&chip->rx_recheck);
+ 	tcpm_unregister_port(chip->tcpm_port);
+ fwnode_put:
+ 	fwnode_handle_put(chip->tcpc_dev.fwnode);
+@@ -2227,7 +2229,7 @@ static void fusb302_remove(struct i2c_client *client)
+ 	free_irq(chip->gpio_int_n_irq, chip);
+ 	cancel_work_sync(&chip->irq_work);
+ 	cancel_delayed_work_sync(&chip->bc_lvl_handler);
+-	cancel_delayed_work_sync(&chip->rx_recheck);
++	disable_delayed_work_sync(&chip->rx_recheck);
+ 	tcpm_unregister_port(chip->tcpm_port);
+ 	fwnode_handle_put(chip->tcpc_dev.fwnode);
+ 	destroy_workqueue(chip->wq);
+@@ -2246,7 +2248,7 @@ static int fusb302_pm_suspend(struct device *dev)
+ 	/* Make sure any pending irq_work is finished before the bus suspends */
+ 	flush_work(&chip->irq_work);
+ 	/* No RX FIFO recheck may run until the bus is back either */
+-	cancel_delayed_work_sync(&chip->rx_recheck);
++	disable_delayed_work_sync(&chip->rx_recheck);
+ 	return 0;
+ }
+ 
+@@ -2265,6 +2267,7 @@ static int fusb302_pm_resume(struct device *dev)
+ 
+ 	/* Look at the RX FIFO again, in case suspend cut a recheck short */
+ 	mutex_lock(&chip->lock);
++	enable_delayed_work(&chip->rx_recheck);
+ 	if (chip->pd_rx_on)
+ 		mod_delayed_work(chip->wq, &chip->rx_recheck, 0);
+ 	mutex_unlock(&chip->lock);

@@ -110,15 +110,15 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # upstream and we keep the gap so our files line up 1:1 with theirs; 0007 and
 # 0023-0025 are retired ordinals whose slots stay burned, as are the ten rkvenc
 # slots the island release superseded. Every later ordinal continues the same
-# counter regardless of lane: 0010-0012 into backports/, 0031-0039 into island/,
-# everything else into ceralive/.
+# counter regardless of lane.
 #
 # 30 slots existed before the island lane; the current release adds 9 members at
 # 0031-0039; the EDID guard adds 0040 and the AVI colorimetry report 0041.
 # Retiring ten members out of those first 30 slots does NOT reduce it: an N/41
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
-SERIES_TOTAL = 51
+# Type-C: default Rp, idle PM and the FUSB302 RX backport with local bookends.
+SERIES_TOTAL = 58
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -190,6 +190,7 @@ class LorePosting:
     canonical_mail: str
     review_state: str
     note: tuple[str, ...] = ()
+    thread_msgid: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1284,6 +1285,138 @@ SERIES += (
             "base absorbs it.",
         ),
     ),
+    Patch(
+        filename="0052-fusb302-toggle-default-rp.patch",
+        ordinal=52,
+        subject="usb: typec: fusb302: Toggle with the default Rp current",
+        provenance="59e4dc9e1f8c034606d855d11271da62100bf038",
+        author="Arun Iyengar <aiyengar1990@gmail.com>",
+        date="Thu, 26 Nov 2026 09:19:22 +0000",
+        origin=BACKPORTS,
+        backport=Backport(
+            upstream_subject="usb: typec: fusb302: Toggle with the default Rp current",
+            lore_msgid="20261126-tcpm-attach-reboot-v3-2-1c97dfa5024a@gmail.com",
+            note=(
+                "From Greg Kroah-Hartman's usb-next. Search at default Rp to",
+                "avoid missing sinks, then restore the requested current on Rd.",
+                "",
+                'Fixes: c034a43e72dd ("staging: typec: Fairchild FUSB302 Type-c chip driver")',
+                "Signed-off-by: Arun Iyengar <aiyengar1990@gmail.com>",
+                "Reviewed-by: Heikki Krogerus <heikki.krogerus@linux.intel.com>",
+                "Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>",
+            ),
+        ),
+    ),
+    Patch(
+        filename="0053-rk3588-typec-idle-pm.patch",
+        ordinal=53,
+        subject="usb: dwc3: suspend idle RK3588 Type-C port 0 between attachments",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Wed, 16 Dec 2026 00:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "TCPM records orientation before requesting a role, but the",
+            "USBDP PHY writes its lane map at initialization. Let the idle",
+            "device role release the PHY without a timer so the next resume",
+            "can initialize it with the current map. The peripheral default",
+            "is set by dwc3_setup_role_switch() before queuing role work.",
+            "",
+            "Keep one PM reference for a real peripheral attachment until",
+            "detach or role change. The idle default is also device mode,",
+            "but the connected flag only becomes true after USB reset.",
+            "",
+            "A failed resume can leave clocks off. Skip the role change and",
+            "clear the suspended device's PM error for the next request.",
+            "Drain role work on removal and release software resources",
+            "without repeating hardware shutdown if resume failed.",
+            "",
+            "First-party policy inspired by the Rockchip BSP. Only the",
+            "equivalent runtime settings were tested on one Rock 5B+.",
+            "This requires a completed idle suspend, not just a detach.",
+        ),
+    ),
+    Patch(
+        filename="0054-fusb302-rx-v72-context.patch",
+        ordinal=54,
+        subject="usb: typec: fusb302: bridge v7.2 to the posted RX series",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Wed, 16 Dec 2026 00:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "The posted diffs remove lines from a newer SOP' implementation.",
+            "Supply the preimages without enabling cable messages: the masked",
+            "token cannot equal 0xff and disabling SOP' needs no operation.",
+            "0058 removes these temporary lines. Apply the entire series.",
+        ),
+    ),
+)
+
+SERIES += tuple(
+    Patch(
+        filename=f"{54 + sequence:04d}-fusb302-rx-{sequence}.patch",
+        ordinal=54 + sequence,
+        subject=f"usb: typec: fusb302: {title}",
+        provenance=LORE_POSTING,
+        author="Alexey Charkov <alchark@flipper.net>",
+        date=f"Fri, 27 Nov 2026 14:40:{45 + sequence} +0400",
+        origin=BACKPORTS,
+        lore=LorePosting(
+            lore_msgid=f"20261127-fusb302-getsourcecap-v2-{sequence}-6770eb1e7945@flipper.net",
+            thread_msgid="20261127-fusb302-getsourcecap-v2-0-6770eb1e7945@flipper.net",
+            revision="v2",
+            posted_date=f"Fri, 27 Nov 2026 14:40:{45 + sequence} +0400",
+            upstream_subject=f"[PATCH v2 {sequence}/6] usb: typec: fusb302: {title}",
+            thread_compressed_sha256="4f759393a40b9fd463b7494a04b448d67ade71c1bafddbfcc2b86f620ddb65d3",
+            thread_mbox_sha256="5efa7d37b62687491a8c5ef4492d3657d3ad389cffb90761facea321efc4eb8e",
+            canonical_patch_sha256=digest,
+            canonical_mail=f"backports/lore/RX/{sequence:02d}.mbox",
+            review_state=review,
+            note=(
+                "Keep queued PD messages in order across coalesced interrupts.",
+                "Carry 1-3 only, with v7.2 adaptation in 0054 and 0058.",
+                "",
+                'Fixes: c034a43e72dd ("staging: typec: Fairchild FUSB302 Type-c chip driver")',
+                "Signed-off-by: Alexey Charkov <alchark@flipper.net>",
+            ),
+        ),
+    )
+    for sequence, title, digest, review in (
+        (1, "Find the next message when the RX FIFO is out of step",
+         "5fb5cf69b727b93253553e1ea34f6f95cdbbccc48da9788456562ceffb9d821f",
+         "Heikki Krogerus acknowledged 1/6 only."),
+        (2, "Drain the RX FIFO on each PD interrupt",
+         "438161279d81ce37df171989d8a74c30038afa178c6d02ff2587d5ef72f522a7",
+         "Under review. 0058 renews the recheck budget after reset or exhaustion."),
+        (3, "Read out the RX FIFO rather than flush it as PD RX goes on",
+         "5067d11fdd268320693e07b31166c0c7c83f54e084505f071cfc3b6b24f9c6da",
+         "Under review. 0058 defers a busy final drain. ACK ambiguity remains."),
+    )
+)
+
+SERIES += (
+    Patch(
+        filename="0058-fusb302-rx-v72-fixes.patch",
+        ordinal=58,
+        subject="usb: typec: fusb302: keep SOP only and protect RX rechecks and startup",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Wed, 16 Dec 2026 00:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Remove the SOP' bridge. Keep only the SOP mask and token.",
+            "Renew the recheck budget after reset and exhaustion. Disable",
+            "requeues across suspend, failed probe and removal; rearm on resume.",
+            "https://lore.kernel.org/r/sashiko-outbox-237193@kernel.org",
+            "",
+            "Clear stale GCRCSENT before the last empty check to narrow the",
+            "enable race. Undo automatic replies on interrupt setup failure.",
+            "Defer a busy final drain until enable succeeds instead of flushing",
+            "acknowledged traffic. This cannot recover per-frame ACK history.",
+            "https://lore.kernel.org/r/sashiko-outbox-237197@kernel.org",
+        ),
+    ),
 )
 
 
@@ -2056,7 +2189,7 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
             f"Review state: {lore.review_state}",
             "",
             "Canonical thread archive -- the only source an import may be taken",
-            f"from: https://lore.kernel.org/all/{lore.lore_msgid}/t.mbox.gz",
+            f"from: https://lore.kernel.org/all/{lore.thread_msgid or lore.lore_msgid}/t.mbox.gz",
             f"  thread_compressed_sha256 {lore.thread_compressed_sha256}",
             "    (the gzip response bytes, exactly as served)",
             f"  thread_mbox_sha256       {lore.thread_mbox_sha256}",
@@ -2216,7 +2349,7 @@ def write_series(out_dir: Path, pin: dict[str, str]) -> None:
         ) + ".",
         "# Backports (backports/): " + ", ".join(
             f"{p.ordinal:04d}" for p in SERIES if p.origin == BACKPORTS
-        ) + " -- 0007 is a merged commit, the rest are unmerged lore postings.",
+        ) + ".",
         "# All of them continue the same counter.",
         f"# Target kernel: {pin['KERNEL_TAG']} ({pin['KERNEL_COMMIT']})",
         *(

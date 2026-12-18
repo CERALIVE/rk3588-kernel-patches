@@ -314,6 +314,8 @@ for board in rk3588-rock-5b.dtsi rk3588-orangepi-5-plus.dts; do
 done
 
 python3 "${ROOT}/tests/test_hdmirx_audio_v4.py" --tree "."
+bash "${ROOT}/tests/typec-idle-pm.sh" drivers/usb/dwc3/core.c
+bash "${ROOT}/tests/fusb302-rx.sh" drivers/usb/typec/tcpm "${KERNEL_TAG}"
 
 (( fail == 0 )) || exit 1
 

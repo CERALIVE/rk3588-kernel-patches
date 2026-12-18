@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Wed, 16 Dec 2026 00:00:00 +0000
+Subject: [PATCH 53/58] usb: dwc3: suspend idle RK3588 Type-C port 0 between attachments
+
+TCPM records orientation before requesting a role, but the
+USBDP PHY writes its lane map at initialization. Let the idle
+device role release the PHY without a timer so the next resume
+can initialize it with the current map. The peripheral default
+is set by dwc3_setup_role_switch() before queuing role work.
+
+Keep one PM reference for a real peripheral attachment until
+detach or role change. The idle default is also device mode,
+but the connected flag only becomes true after USB reset.
+
+A failed resume can leave clocks off. Skip the role change and
+clear the suspended device's PM error for the next request.
+Drain role work on removal and release software resources
+without repeating hardware shutdown if resume failed.
+
+First-party policy inspired by the Rockchip BSP. Only the
+equivalent runtime settings were tested on one Rock 5B+.
+This requires a completed idle suspend, not just a detach.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0053-rk3588-typec-idle-pm.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive device tree only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -162,6 +162,18 @@ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy)
+ }
+ EXPORT_SYMBOL_GPL(dwc3_set_prtcap);
+ 
++static bool dwc3_rk3588_typec0(struct dwc3 *dwc)
++{
++	struct phy *phy = dwc->usb3_generic_phy[0];
++
++	return dwc->xhci_resources[0].start == 0xfc000000 &&
++	       of_device_is_compatible(dwc->dev->of_node, "rockchip,rk3588-dwc3") &&
++	       dwc->dr_mode == USB_DR_MODE_OTG &&
++	       dwc->role_switch_default_mode == USB_DR_MODE_PERIPHERAL &&
++	       phy && phy->dev.parent &&
++	       device_property_present(phy->dev.parent, "orientation-switch");
++}
++
+ static void __dwc3_set_mode(struct work_struct *work)
+ {
+ 	struct dwc3 *dwc = work_to_dwc(work);
+@@ -169,14 +181,34 @@ static void __dwc3_set_mode(struct work_struct *work)
+ 	int ret;
+ 	u32 reg;
+ 	u32 desired_dr_role;
++	bool attached;
+ 	int i;
+ 
+ 	mutex_lock(&dwc->mutex);
+ 	spin_lock_irqsave(&dwc->lock, flags);
+ 	desired_dr_role = dwc->desired_dr_role;
++	attached = dwc->typec_device_requested;
+ 	spin_unlock_irqrestore(&dwc->lock, flags);
+ 
+-	pm_runtime_get_sync(dwc->dev);
++	ret = pm_runtime_get_sync(dwc->dev);
++	if (dwc3_rk3588_typec0(dwc)) {
++		/* NONE and DEVICE share a mode. Keep power until detach, even before reset. */
++		if (dwc->typec_device_held && !attached) {
++			pm_runtime_put_noidle(dwc->dev);
++			dwc->typec_device_held = false;
++		}
++		if (ret < 0) {
++			dev_err(dwc->dev, "cannot resume for role change: %d\n", ret);
++			/* Clear the resume error so the next role request can retry. */
++			if (pm_runtime_suspended(dwc->dev))
++				pm_runtime_set_suspended(dwc->dev);
++			goto out;
++		}
++		if (attached && !dwc->typec_device_held) {
++			pm_runtime_get_noresume(dwc->dev);
++			dwc->typec_device_held = true;
++		}
++	}
+ 
+ 	if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_OTG)
+ 		dwc3_otg_update(dwc, 0);
+@@ -287,7 +319,7 @@ out:
+ 	mutex_unlock(&dwc->mutex);
+ }
+ 
+-void dwc3_set_mode(struct dwc3 *dwc, u32 mode)
++void dwc3_set_mode_attached(struct dwc3 *dwc, u32 mode, bool attached)
+ {
+ 	unsigned long flags;
+ 
+@@ -296,11 +328,17 @@ void dwc3_set_mode(struct dwc3 *dwc, u32 mode)
+ 
+ 	spin_lock_irqsave(&dwc->lock, flags);
+ 	dwc->desired_dr_role = mode;
++	dwc->typec_device_requested = attached;
+ 	spin_unlock_irqrestore(&dwc->lock, flags);
+ 
+ 	queue_work(system_freezable_wq, &dwc->drd_work);
+ }
+ 
++void dwc3_set_mode(struct dwc3 *dwc, u32 mode)
++{
++	dwc3_set_mode_attached(dwc, mode, false);
++}
++
+ u32 dwc3_core_fifo_space(struct dwc3_ep *dep, u8 type)
+ {
+ 	struct dwc3		*dwc = dep->dwc;
+@@ -1681,7 +1719,8 @@ static void dwc3_core_exit_mode(struct dwc3 *dwc)
+ 	}
+ 
+ 	/* de-assert DRVVBUS for HOST and OTG mode */
+-	dwc3_set_prtcap(dwc, DWC3_GCTL_PRTCAP_DEVICE, true);
++	if (!dwc->typec_offline)
++		dwc3_set_prtcap(dwc, DWC3_GCTL_PRTCAP_DEVICE, true);
+ }
+ 
+ static void dwc3_get_software_properties(struct dwc3 *dwc,
+@@ -2348,6 +2387,12 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
+ 			goto err_exit_debugfs;
+ 	}
+ 
++	/* Let the idle PHY power off so resume samples the new Type-C lanes. */
++	if (dwc3_rk3588_typec0(dwc)) {
++		pm_runtime_set_autosuspend_delay(dev, 0);
++		pm_runtime_allow(dev);
++	}
++
+ 	pm_runtime_put(dev);
+ 
+ 	dma_set_max_seg_size(dev, UINT_MAX);
+@@ -2409,11 +2454,29 @@ static int dwc3_probe(struct platform_device *pdev)
+ void dwc3_core_remove(struct dwc3 *dwc)
+ {
+-	pm_runtime_get_sync(dwc->dev);
++	bool typec = dwc3_rk3588_typec0(dwc);
++	int ret;
++
++	if (typec)
++		disable_work_sync(&dwc->drd_work);
++
++	ret = pm_runtime_get_sync(dwc->dev);
++	/* Failed device resume already unwound the PHY, clocks and reset. */
++	dwc->typec_offline = typec && ret < 0;
+ 
+ 	dwc3_core_exit_mode(dwc);
+ 	dwc3_debugfs_exit(dwc);
+ 
+-	dwc3_core_exit(dwc);
++	if (dwc->typec_device_held) {
++		pm_runtime_put_noidle(dwc->dev);
++		dwc->typec_device_held = false;
++	}
++	if (!dwc->typec_offline) {
++		dwc3_core_exit(dwc);
++	} else if (dwc->pending_events) {
++		/* The gadget IRQ took a reference that resume never dropped. */
++		pm_runtime_put_noidle(dwc->dev);
++		dwc->pending_events = false;
++	}
+ 	dwc3_ulpi_exit(dwc);
+ 
+ 	pm_runtime_allow(dwc->dev);
+diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
+--- a/drivers/usb/dwc3/core.h
++++ b/drivers/usb/dwc3/core.h
+@@ -1050,6 +1050,9 @@
+  * @dr_mode: requested mode of operation
+  * @current_dr_role: current role of operation when in dual-role mode
+  * @desired_dr_role: desired role of operation when in dual-role mode
++ * @typec_device_requested: real peripheral request, protected by lock
++ * @typec_device_held: role worker holds a peripheral attachment PM reference
++ * @typec_offline: teardown after runtime resume failed with the core off
+  * @edev: extcon handle
+  * @edev_nb: extcon notifier
+  * @hsphy_mode: UTMI phy mode, one of following:
+@@ -1244,6 +1247,9 @@ struct dwc3 {
+ 	enum usb_dr_mode	dr_mode;
+ 	u32			current_dr_role;
+ 	u32			desired_dr_role;
++	bool			typec_device_requested;
++	bool			typec_device_held;
++	bool			typec_offline;
+ 	struct extcon_dev	*edev;
+ 	struct notifier_block	edev_nb;
+ 	enum usb_phy_interface	hsphy_mode;
+@@ -1590,6 +1596,7 @@
+ /* prototypes */
+ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy);
+ void dwc3_set_mode(struct dwc3 *dwc, u32 mode);
++void dwc3_set_mode_attached(struct dwc3 *dwc, u32 mode, bool attached);
+ u32 dwc3_core_fifo_space(struct dwc3_ep *dep, u8 type);
+ 
+ #define DWC3_IP_IS(_ip)							\
+diff --git a/drivers/usb/dwc3/drd.c b/drivers/usb/dwc3/drd.c
+--- a/drivers/usb/dwc3/drd.c
++++ b/drivers/usb/dwc3/drd.c
+@@ -469,7 +469,7 @@ static int dwc3_usb_role_switch_set(struct usb_role_switch *sw,
+ 	}
+ 
+ 	dwc3_pre_set_role(dwc, role);
+-	dwc3_set_mode(dwc, mode);
++	dwc3_set_mode_attached(dwc, mode, role == USB_ROLE_DEVICE);
+ 	return 0;
+ }
+ 
+@@ -613,7 +613,8 @@ void dwc3_drd_exit(struct dwc3 *dwc)
+ 		break;
+ 	case DWC3_GCTL_PRTCAP_DEVICE:
+ 		dwc3_gadget_exit(dwc);
+-		dwc3_event_buffers_cleanup(dwc);
++		if (!dwc->typec_offline)
++			dwc3_event_buffers_cleanup(dwc);
+ 		break;
+ 	case DWC3_GCTL_PRTCAP_OTG:
+ 		dwc3_otg_exit(dwc);
+diff --git a/drivers/usb/dwc3/gadget.c b/drivers/usb/dwc3/gadget.c
+--- a/drivers/usb/dwc3/gadget.c
++++ b/drivers/usb/dwc3/gadget.c
+@@ -4857,7 +4857,8 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
+ 	if (!dwc->gadget)
+ 		return;
+ 
+-	dwc3_enable_susphy(dwc, true);
++	if (!dwc->typec_offline)
++		dwc3_enable_susphy(dwc, true);
+ 	usb_del_gadget(dwc->gadget);
+ 	dwc3_gadget_free_endpoints(dwc);
+ 	usb_put_gadget(dwc->gadget);
