@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 10:31:00 +0000
-Subject: [PATCH 66/73] media: synopsys: hdmirx: establish FIFO level before steering audio
+Subject: [PATCH 66/82] media: synopsys: hdmirx: establish FIFO level before steering audio
 
 After setup or FIFO restart, comparing the first level with zero
 can request a 450 ppm increase without observing a rising level.
@@ -14,7 +14,7 @@ and patches/ is generated from it by scripts/build-series.py.
 scripts/verify-payload-parity.py holds it to the same
 added/removed-line parity the upstream lane gets.
 
-NOT upstream-bound: this targets the CeraLive device tree only and
+NOT upstream-bound: this targets the CeraLive kernel only and
 is not a submission to linux-media, linux-rockchip or the fork
 parent. No Signed-off-by is added, because a DCO assertion belongs
 to whoever actually submits it.

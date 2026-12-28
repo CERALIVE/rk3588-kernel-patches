@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 18:50:00 +0000
+Subject: [PATCH 82/82] media: synopsys: hdmirx: listen for video after initial signal timeout
+
+A powered source can start video after the acquisition window.
+Keep a configured receiver listening for lock changes without
+polling. Do not make capture ready until lock succeeds.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0082-hdmirx-delayed-source.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index a8c159c..804b284 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -94,6 +94,7 @@ enum {
+ };
+ 
+ #define WAIT_SIGNAL_LOCK_TIME		600
++#define HDMIRX_LINK_RETRIES		2
+ #define NO_LOCK_CFG_RETRY_TIME		300
+ #define WAIT_LOCK_STABLE_TIME		20
+ 
+@@ -205,6 +206,7 @@ struct snps_hdmirx_dev {
+ 	bool tmds_clk_ratio_forced;
+ 	bool plugged;
+ 	u8 link_retries;
++	bool waiting_for_signal;
+ 	bool axi_fault;
+ 	int num_clks;
+ 	u32 edid_blocks_written;
+@@ -823,6 +825,7 @@ static void hdmirx_plugout(struct snps_hdmirx_dev *hdmirx_dev)
+ 				 V4L2_DV_IT_CONTENT_TYPE_NO_ITC);
+ 
+ 	hdmirx_dev->tmds_clk_ratio_forced = false;
++	hdmirx_dev->waiting_for_signal = false;
+ 	hdmirx_dev->plugged = false;
+ }
+ 
+@@ -3053,7 +3056,7 @@ retry:
+ 		}
+ 
+ 		hdmirx_dev->tmds_clk_ratio_forced = false;
+-		return -1;
++		return -ENOLINK;
+ 	}
+ 
+ 	v4l2_dbg(1, debug, v4l2_dev, "%s: signal lock ok, i:%d\n", __func__, i);
+@@ -3116,7 +3119,7 @@ retry:
+ static void hdmirx_retry_link(struct snps_hdmirx_dev *rx)
+ {
+ 	/* Bound the entire hotplug -> mode work cycle, not just one batch. */
+-	if (rx->link_retries >= 2 || !tx_5v_power_present(rx))
++	if (rx->link_retries >= HDMIRX_LINK_RETRIES || !tx_5v_power_present(rx))
+ 		return;
+ 	rx->link_retries++;
+ 	queue_delayed_work(system_dfl_wq, &rx->delayed_work_hotplug,
+@@ -3182,10 +3185,29 @@ static void hdmirx_delayed_work_hotplug(struct work_struct *work)
+ 	mutex_unlock(&hdmirx_dev->work_lock);
+ }
+ 
++/* Keep HPD high for a late source, but do not report a usable link. */
++static void hdmirx_arm_signal(struct snps_hdmirx_dev *rx)
++{
++	hdmirx_audio_link(rx, false);
++	hdmirx_reset_dma(rx);
++	/* Undo the last-resort 1/40 setting before listening for a new clock. */
++	hdmirx_tmds_clk_ratio_config(rx);
++	hdmirx_interrupts_setup(rx, false);
++	hdmirx_writel(rx, MAINUNIT_0_INT_MASK_N, TMDSQPCLK_LOCKED_CHG);
++	hdmirx_writel(rx, MAINUNIT_2_INT_MASK_N, TMDSVALID_STABLE_CHG);
++
++	/* Close the clear-to-arm race once, never turn a level into a poll. */
++	if (!rx->waiting_for_signal && !signal_not_lock(rx))
++		queue_delayed_work(system_dfl_wq, &rx->delayed_work_res_change,
++				   msecs_to_jiffies(50));
++	rx->waiting_for_signal = true;
++}
++
+ static void hdmirx_delayed_work_res_change(struct work_struct *work)
+ {
+ 	struct snps_hdmirx_dev *hdmirx_dev;
+ 	bool plugin;
++	int ret;
+ 
+ 	hdmirx_dev = container_of(work, struct snps_hdmirx_dev,
+ 				  delayed_work_res_change.work);
+@@ -3200,18 +3222,30 @@ static void hdmirx_delayed_work_res_change(struct work_struct *work)
+ 			goto failed;
+ 		hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED,
+ 				   POWERPROVIDED);
+-		if (hdmirx_phy_config(hdmirx_dev) || hdmirx_wait_signal_lock(hdmirx_dev))
++		if (hdmirx_phy_config(hdmirx_dev))
++			goto failed;
++		ret = hdmirx_wait_signal_lock(hdmirx_dev);
++		if (ret == -ENOLINK && hdmirx_dev->link_retries >= HDMIRX_LINK_RETRIES &&
++		    tx_5v_power_present(hdmirx_dev)) {
++			hdmirx_arm_signal(hdmirx_dev);
++			goto out;
++		}
++		if (ret)
+ 			goto failed;
+ 
+ 		hdmirx_dma_config(hdmirx_dev);
++		if (hdmirx_dev->waiting_for_signal) {
++			hdmirx_dev->waiting_for_signal = false;
++			hdmirx_audio_link(hdmirx_dev, true);
++		}
+ 		hdmirx_dev->link_retries = 0;
+ 	}
+-	mutex_unlock(&hdmirx_dev->work_lock);
+-	return;
++	goto out;
+ 
+ failed:
+ 	hdmirx_plugout(hdmirx_dev);
+ 	hdmirx_retry_link(hdmirx_dev);
++out:
+ 	mutex_unlock(&hdmirx_dev->work_lock);
+ }
+ 

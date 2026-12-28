@@ -1,5 +1,5 @@
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index 904fcb6..5a4731e 100644
+index 46d0165..3a78c11 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -125,6 +125,7 @@ struct hdmirx_stream {

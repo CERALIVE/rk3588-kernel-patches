@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 05:36:00 +0000
-Subject: [PATCH 60/73] media: synopsys: hdmirx: drain link work before masking completion IRQs
+Subject: [PATCH 60/82] media: synopsys: hdmirx: drain link work before masking completion IRQs
 
 Link setup waits for PHY writes and AVI reception. Keep the HDMI
 interrupt available until both workers have stopped. Disable the
@@ -18,14 +18,14 @@ and patches/ is generated from it by scripts/build-series.py.
 scripts/verify-payload-parity.py holds it to the same
 added/removed-line parity the upstream lane gets.
 
-NOT upstream-bound: this targets the CeraLive device tree only and
+NOT upstream-bound: this targets the CeraLive kernel only and
 is not a submission to linux-media, linux-rockchip or the fork
 parent. No Signed-off-by is added, because a DCO assertion belongs
 to whoever actually submits it.
 
 ---
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index e4e16a2..77ecc48 100644
+index 05688f3..1aab95a 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -823,7 +823,7 @@ static int hdmirx_set_edid(struct file *file, void *fh, struct v4l2_edid *edid)

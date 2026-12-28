@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 11:02:00 +0000
-Subject: [PATCH 70/73] media: synopsys: hdmirx: report damaged capture buffers
+Subject: [PATCH 70/82] media: synopsys: hdmirx: report damaged capture buffers
 
 Return a failed frame as an error without losing the next
 buffer. Restore the lock wait on starvation or an applied
@@ -14,14 +14,14 @@ and patches/ is generated from it by scripts/build-series.py.
 scripts/verify-payload-parity.py holds it to the same
 added/removed-line parity the upstream lane gets.
 
-NOT upstream-bound: this targets the CeraLive device tree only and
+NOT upstream-bound: this targets the CeraLive kernel only and
 is not a submission to linux-media, linux-rockchip or the fork
 parent. No Signed-off-by is added, because a DCO assertion belongs
 to whoever actually submits it.
 
 ---
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index 904fcb6..5a4731e 100644
+index 46d0165..3a78c11 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -125,6 +125,7 @@ struct hdmirx_stream {

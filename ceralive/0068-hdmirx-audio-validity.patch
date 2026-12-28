@@ -1,5 +1,5 @@
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index dd4c389..bbeae7d 100644
+index 2db9b18..21a337b 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -3173,6 +3173,7 @@ static void hdmirx_enable_irq(struct device *dev)

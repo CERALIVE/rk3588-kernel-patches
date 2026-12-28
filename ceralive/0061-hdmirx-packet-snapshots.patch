@@ -1,5 +1,5 @@
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index 77ecc48..1026910 100644
+index 1aab95a..5cec22f 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -1198,13 +1198,16 @@ static void hdmirx_read_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev,

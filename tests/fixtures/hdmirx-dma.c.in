@@ -1,5 +1,7 @@
 /* Exercise applied helpers with modeled registers, locks and Linux APIs. */
 #include <assert.h>
+#include <pthread.h>
+#include <stddef.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -42,10 +44,37 @@ union hdmi_infoframe {
 };
 struct vb2_buffer { u64 timestamp; };
 struct vb2_v4l2_buffer { struct vb2_buffer vb2_buf; u32 sequence, field; };
-struct hdmirx_buffer { struct vb2_v4l2_buffer vb; };
+struct list_head { struct list_head *next, *prev; };
+static void list_add_tail(struct list_head *node, struct list_head *head) {
+	node->prev=head->prev;
+	node->next=head;
+	head->prev->next=node;
+	head->prev=node;
+}
+static void list_del(struct list_head *node) {
+	node->prev->next=node->next;
+	node->next->prev=node->prev;
+	node->next=node->prev=NULL;
+}
+#define list_empty(h) ((h)->next==(h))
+#define entry(n,t,m) ((t *)((char *)(n)-offsetof(t,m)))
+#define list_first_entry(h,t,m) entry((h)->next,t,m)
+#define list_for_each_entry_safe(b,tmp,h,m) \
+	for (struct list_head *n=(h)->next; n!=(h) && \
+	     ((b)=entry(n,typeof(*b),m), (tmp)=(b), n=(tmp)->m.next, true); )
+enum { HDMIRX_PLANE_Y, HDMIRX_PLANE_CBCR };
+struct hdmirx_buffer {
+	struct vb2_v4l2_buffer vb;
+	struct list_head queue;
+	u32 buff_addr[2];
+	bool returned;
+};
 struct v4l2_format_info { u32 mem_planes; };
 struct v4l2_device { int unused; };
 struct hdmirx_stream {
+	struct snps_hdmirx_dev *hdmirx_dev;
+	struct list_head buf_head;
+	int vbq_lock;
 	u32 line_flag_int_cnt, irq_stat, sequence;
 	bool stopping, frame_error;
 	struct hdmirx_buffer *curr_buf, *next_buf;
@@ -53,51 +82,101 @@ struct hdmirx_stream {
 	struct { struct { u32 sizeimage; } plane_fmt[1]; } pixm;
 };
 struct snps_hdmirx_dev {
+	int dma_irq, stream_lock;
 	u32 *regs, link_generation, dma_htotal;
 	int rst_lock;
 	bool have_avi, clocks_off;
 	u8 dma_vic, dma_hdmi_vic, stable_frames;
+	bool link_ready;
+	u8 avi_range;
+	int range_work;
 	struct v4l2_dv_timings timings;
 	struct hdmirx_stream stream;
 	struct v4l2_device v4l2_dev;
 };
-static struct hdmirx_buffer first, second;
+static struct hdmirx_buffer buffers[3];
+#define first buffers[0]
+#define second buffers[1]
+struct vb2_queue { struct hdmirx_stream *stream; };
+#define vb2_get_drv_priv(q) ((q)->stream)
+static struct snps_hdmirx_dev rx;
+#define queue_work(wq, work) (++*(work))
+static u32 regs[0x5100], late;
+static bool timeout_stop, paused;
+static pthread_t worker;
+static pthread_barrier_t pause_point;
+static int wait_stop(void);
+#define wait_event_timeout(w,c,t) (wait_stop() && (c))
+#define spin_lock(p) do {assert(!*(p)); *(p)=1;} while (0)
+#define spin_unlock(p) do {assert(*(p)); *(p)=0;} while (0)
+#define mutex_lock spin_lock
+#define mutex_unlock spin_unlock
+#define spin_lock_irqsave(p,f) do {(f)=1; spin_lock(p);} while (0)
+#define spin_unlock_irqrestore(p,f) do {assert(f); spin_unlock(p);} while (0)
+static u64 ktime_get_ns(void) {
+	if (paused) {
+		pthread_barrier_wait(&pause_point);
+		pthread_barrier_wait(&pause_point);
+		paused=false;
+	}
+	return 1;
+}
+#define DMA_SOURCES (GENMASK(8,5) | GENMASK(2,0))
+static inline void synchronize_irq(int irq) {
+	assert(irq==17 && !rx.rst_lock && !rx.stream.vbq_lock && !rx.clocks_off);
+	assert(!(regs[DMA_CONFIG4]&DMA_SOURCES) && !(regs[DMA_CONFIG6]&HDMIRX_DMA_EN));
+	if (paused) {
+		pthread_barrier_wait(&pause_point);
+		assert(!pthread_join(worker,NULL));
+	}
+}
 static const struct v4l2_format_info format = {1};
 static int delivered, result;
-enum { V4L2_DV_INTERLACED = 1, V4L2_FIELD_INTERLACED_TB, V4L2_FIELD_NONE,
+enum vb2_buffer_state { V4L2_DV_INTERLACED = 1, V4L2_FIELD_INTERLACED_TB, V4L2_FIELD_NONE,
 	VB2_BUF_STATE_ERROR, VB2_BUF_STATE_DONE };
 #define IRQ_HANDLED (assert(irq==0),1)
 typedef int irqreturn_t;
 #define READ_ONCE(x) (x)
 #define WRITE_ONCE(x,v) ((x)=(v))
-#define wake_up(x) assert(false)
-#define ktime_get_ns() 1
+#define wake_up(x) assert(!rx.stream.stopping)
 #define vb2_set_plane_payload(b,i,n) assert((b) && (i)==0 && (n)==42)
 #define v4l2_dbg(l,d,v,...) do { (void)(v); if (0) printf(__VA_ARGS__); } while (0)
-#define line_flag_int_handler(d,h) assert(false)
-#define hdmirx_update_bits(...) assert(false)
+static void hdmirx_update_bits(struct snps_hdmirx_dev *d,u32 reg,u32 mask,u32 value) {
+	assert(!d->clocks_off && (reg==DMA_CONFIG4 || reg==DMA_CONFIG6));
+	d->regs[reg]=(d->regs[reg]&~mask)|(value&mask);
+}
+static struct hdmirx_buffer *expected;
 static void vb2_buffer_done(struct vb2_buffer *b, int state) {
-	assert(b==&first.vb.vb2_buf);
+	struct hdmirx_buffer *buf=entry(b,struct hdmirx_buffer,vb.vb2_buf);
+	assert(!paused && !buf->returned);
+	if (rx.stream.vbq_lock) assert(state==VB2_BUF_STATE_ERROR);
+	else assert(buf==expected);
+	buf->returned=true;
 	delivered++;
 	result=state;
 }
 static void hdmirx_writel(struct snps_hdmirx_dev *d, u32 reg, u32 val) {
-	assert(reg==DMA_CONFIG5 && val==0xffffffff);
-	d->regs[DMA_STATUS1]=0;
+	assert(!d->clocks_off);
+	if (reg==DMA_CONFIG5) {
+		d->regs[DMA_STATUS1]|=late;
+		late=0;
+		d->regs[DMA_STATUS1]&=~val;
+	} else {
+		assert(reg==DMA_CONFIG2 || reg==DMA_CONFIG3);
+		d->regs[reg]=val;
+	}
 }
-static struct snps_hdmirx_dev rx;
-static u32 regs[0x5100];
-static bool invalid, reset;
-static union hdmi_infoframe packet;
+static bool reset;
 static void leave(int **p) { assert(**p); **p=0; }
 static int snapshot=-1;
 static int *enter(int *p) { assert(!*p); *p=1; snapshot=-1; return p; }
 #define guard(type) int *held __attribute__((cleanup(leave))) = enter
-#define scoped_guard(type,p) for (int *held=enter(p); held; leave(&held),held=NULL)
+#define scoped_guard(type,p) \
+	for (guard(type)(p), *once=held; once; once=NULL)
 #define lockdep_assert_held(p) assert(*(p))
 static u32 readl(u32 *p) {
 	int reg=p-regs;
-	assert(rx.rst_lock);
+	assert(rx.rst_lock && !rx.clocks_off);
 	if (reg>=0x1100 && reg<0x1500) {
 		if (!(reg&31)) snapshot=reg;
 		else assert((reg&~31)==snapshot);
@@ -105,7 +184,8 @@ static u32 readl(u32 *p) {
 	return *p;
 }
 static inline u32 hdmirx_readl(struct snps_hdmirx_dev *r,u32 offset) {
-	assert(!r->rst_lock && (offset==CMU_TMDSQPCLK_FREQ || offset==DMA_STATUS1 || offset==DMA_STATUS13));
+	assert(!r->clocks_off && !r->rst_lock && (offset==CMU_TMDSQPCLK_FREQ ||
+	       offset==DMA_STATUS1 || offset==DMA_STATUS13 || offset==DMA_CONFIG6));
 	return r->regs[offset];
 }
 static void writel(u32 val,u32 *p) {
@@ -142,23 +222,50 @@ static int hdmi_infoframe_unpack(union hdmi_infoframe *f,u8 *p,unsigned n) {
 		return 0;
 	}
 	assert(n==31);
-	assert(p[0]==0x82 && p[1]==2 && p[2]==13);
-	assert(!rx.rst_lock);
-	if (reset) rx.link_generation++;
-	*f=packet;
-	return invalid;
+	if (p[0]!=0x82 || p[1]!=2 || p[2]!=13) return -1;
+	u8 sum=0;
+	for (unsigned j=0;j<17;j++) sum+=p[j];
+	if (sum) return -1;
+	if (reset) {
+		assert(!rx.rst_lock);
+		rx.link_generation++;
+	}
+	f->avi.video_code=p[7]&127;
+	f->avi.colorspace=(p[4]>>5)&3;
+	f->avi.pixel_repeat=p[8]&15;
+	return 0;
 }
 #include "helpers.inc"
+static int wait_stop(void) {
+	assert(rx.stream.stopping && rx.stream_lock);
+	if (timeout_stop) return 0;
+	regs[DMA_STATUS1]=HDMIRX_DMA_IDLE_INT;
+	hdmirx_dma_irq_handler(0,&rx);
+	return 1;
+}
+static void avi(u8 vic, u8 encoding, u8 repeat, u8 quantization) {
+	u8 pkt[17]={0x82,2,13,0,0x10|(encoding<<5),0x28,quantization<<2,vic,repeat};
+	for (unsigned i=0;i<sizeof(pkt);i++)
+		if (i!=3) pkt[3]-=pkt[i];
+	regs[PKTDEC_AVIIF_PH2_1]=0x0d02;
+	for (unsigned i=0;i<4;i++) regs[PKTDEC_AVIIF_PB3_0+4*i]=0;
+	for (unsigned i=0;i<14;i++)
+		regs[PKTDEC_AVIIF_PB3_0+4*(i/4)]|=(u32)pkt[3+i]<<(8*(i%4));
+}
 static void setup(u8 vic) {
 	memset(regs,0,sizeof(regs));
-	rx=(struct snps_hdmirx_dev){.regs=regs,.have_avi=true};
+	memset(buffers,0,sizeof(buffers));
+	rx=(struct snps_hdmirx_dev){.regs=regs,.have_avi=true,.dma_irq=17};
+	rx.stream.hdmirx_dev=&rx;
+	rx.stream.buf_head.next=rx.stream.buf_head.prev=&rx.stream.buf_head;
+	expected=&first;
 	rx.stream.curr_buf=&first;
 	rx.stream.next_buf=&second;
 	rx.stream.out_finfo=&format;
 	rx.stream.pixm.plane_fmt[0].sizeimage=42;
 	delivered=0;
-	invalid=reset=false;
-	packet=(union hdmi_infoframe){.avi.video_code=vic};
+	reset=timeout_stop=false;
+	avi(vic,0,0,0);
 	assert(v4l2_find_dv_timings_cea861_vic(&rx.timings,vic));
 	struct v4l2_bt_timings *b=&rx.timings.bt;
 	regs[DMA_CONFIG1]=ABANDON_EN;
@@ -168,8 +275,6 @@ static void setup(u8 vic) {
 	regs[DMA_STATUS3]=(b->total<<16)|b->lines;
 	regs[CMU_TMDSQPCLK_FREQ]=b->pixelclock/4000;
 	regs[DEFRAMER_STATUS]=16;
-	regs[PKTDEC_AVIIF_PB7_4]=vic;
-	regs[PKTDEC_AVIIF_PH2_1]=0x0d02;
 	regs[DMA_STATUS11]=32;
 	regs[DMA_STATUS10]=HDMIRX_LOCK;
 	regs[CMU_STATUS]=TMDSQPCLK_LOCKED_ST;
@@ -177,11 +282,11 @@ static void setup(u8 vic) {
 }
 static void start(void) {
 	hdmirx_dma_set_vic(&rx,&rx.timings.bt);
+	regs[DMA_CONFIG4]=DMA_SOURCES;
 	regs[DMA_CONFIG6]=HDMIRX_DMA_EN;
 }
 static void vendor(u8 code) {
-	packet.avi.video_code=0;
-	regs[PKTDEC_AVIIF_PB7_4]=0;
+	avi(0,0,0,0);
 	regs[PKT_2_INT_STATUS]=PKTDEC_VSIF_RCV_IRQ;
 	regs[PKTDEC_VSIF_PH2_1]=0x0501;
 	regs[PKTDEC_VSIF_PB3_0]=0x000c0300 | (u8)-(0x81+1+5+3+12+32+code);
@@ -199,7 +304,165 @@ static void qualify(void) {
 	}
 	assert(!(regs[DMA_CONFIG7]&4095) && rx.stable_frames==30);
 }
+static void irq(u32 status) {
+	regs[DMA_STATUS1]|=status;
+	assert(hdmirx_dma_irq_handler(0,&rx)==1);
+	assert(!regs[DMA_STATUS1]);
+}
+static void queue_buffer(struct hdmirx_buffer *buf) {
+	buf->returned=false;
+	list_add_tail(&buf->queue,&rx.stream.buf_head);
+}
+static void prime(bool interlaced) {
+	rx.stream.next_buf=NULL;
+	rx.stream.curr_buf=&first;
+	first.returned=false;
+	rx.stream.line_flag_int_cnt=rx.stream.sequence=0;
+	rx.stream.frame_error=rx.stream.stopping=false;
+	rx.timings.bt.interlaced=interlaced;
+	for (unsigned i=0;i<3;i++) {
+		buffers[i].buff_addr[0]=0x1000*(i+1);
+		buffers[i].buff_addr[1]=0x1000*(i+1)+512;
+		if (i) queue_buffer(&buffers[i]);
+	}
+	start();
+	for (int i=0;i<6;i++) {
+		irq(LINE_FLAG_INT_EN);
+		irq(HDMIRX_DMA_IDLE_INT | (i==5 ? FIFO_OVERFLOW_INT_EN : 0));
+		assert(!delivered && !rx.stream.next_buf && !rx.stable_frames);
+	}
+	assert(!rx.stream.frame_error && rx.dma_vic==(interlaced?0:16));
+}
+static void complete_frame(u32 status, int state) {
+	unsigned n=delivered;
+	expected=&buffers[n%3];
+	struct hdmirx_buffer *next=&buffers[(n+1)%3];
+	assert(rx.stream.curr_buf==expected && rx.stream.next_buf==next);
+	assert(regs[DMA_CONFIG2]==next->buff_addr[0] && regs[DMA_CONFIG3]==next->buff_addr[1]);
+	irq(HDMIRX_DMA_IDLE_INT | status);
+	assert(delivered==(int)n+1 && expected->returned && result==state);
+	assert(expected->vb.sequence==n && !rx.stream.frame_error);
+	assert(expected->vb.field==(rx.timings.bt.interlaced?V4L2_FIELD_INTERLACED_TB:V4L2_FIELD_NONE));
+	assert(rx.stream.curr_buf==next);
+	queue_buffer(expected);
+}
+static void boundary(bool interlaced, int phase) {
+	setup(16);
+	prime(interlaced);
+	if (phase==1) irq(FIFO_OVERFLOW_INT_EN);
+	if (phase==4) {
+		late=FIFO_UNDERFLOW_INT_EN;
+		regs[DMA_STATUS1]=LINE_FLAG_INT_EN;
+		hdmirx_dma_irq_handler(0,&rx);
+		assert(regs[DMA_STATUS1]==FIFO_UNDERFLOW_INT_EN);
+		irq(0);
+	} else {
+		irq(LINE_FLAG_INT_EN | (phase==2 ? HDMIRX_AXI_ERROR_INT_EN : 0));
+	}
+	if (interlaced) {
+		irq(HDMIRX_DMA_IDLE_INT);
+		assert(!delivered && !rx.stream.next_buf);
+		irq(LINE_FLAG_INT_EN);
+	}
+	complete_frame(phase==3 ? LAST_FRAME_AXI_UNFINISH_INT_EN : 0,
+		       phase ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+	if (phase) assert(!rx.dma_vic && !rx.stable_frames);
+	irq(LINE_FLAG_INT_EN);
+	if (interlaced) {
+		irq(HDMIRX_DMA_IDLE_INT);
+		assert(delivered==1);
+		irq(LINE_FLAG_INT_EN);
+	}
+	complete_frame(0,VB2_BUF_STATE_DONE);
+}
+static void coalesced(bool interlaced) {
+	setup(16);
+	prime(interlaced);
+	irq(LINE_FLAG_INT_EN);
+	for (int i=0;i<32;i++) {
+		if (interlaced) {
+			irq(HDMIRX_DMA_IDLE_INT|LINE_FLAG_INT_EN);
+			assert(delivered==i);
+		}
+		complete_frame(LINE_FLAG_INT_EN | (i==30 ? FIFO_OVERFLOW_INT_EN : 0),
+			       i==30 ? VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
+		bool tuned=!interlaced && i==29;
+		assert((regs[DMA_CONFIG7]&4095)==(tuned?0:2));
+		assert(rx.stable_frames==(!interlaced && i<30 ? i+1 : 0));
+	}
+}
+static void live_packet(int count, int change) {
+	setup(16);
+	rx.link_ready = true;
+	prime(false);
+	for (int i=1;i<=count;i++) {
+		irq(LINE_FLAG_INT_EN);
+		complete_frame(0,VB2_BUF_STATE_DONE);
+		assert(rx.stable_frames==i && (regs[DMA_CONFIG7]&4095)==(i==30?0:2));
+	}
+	assert(!rx.range_work);
+	avi(16,change==1,change==2,2);
+	if (change==3) regs[PKTDEC_AVIIF_PB3_0]^=1;
+	if (change==4) regs[PKTDEC_AVIIF_PB15_12]^=0x100;
+	if (change==5) regs[PKTDEC_AVIIF_PH2_1]++;
+	irq(LINE_FLAG_INT_EN);
+	complete_frame(0,VB2_BUF_STATE_DONE);
+	if (change) {
+		assert(!rx.dma_vic && !rx.stable_frames && (regs[DMA_CONFIG7]&4095)==2);
+	} else {
+		assert(rx.dma_vic==16 && rx.stable_frames==(count==30?30:count+1));
+		assert(rx.range_work == 1);
+		/* Idle retires the armed buffer before line programs the following one. */
+		irq(LINE_FLAG_INT_EN);
+		complete_frame(LINE_FLAG_INT_EN|HDMIRX_AXI_ERROR_INT_EN,VB2_BUF_STATE_ERROR);
+		assert(!rx.dma_vic && (regs[DMA_CONFIG7]&4095)==2);
+		complete_frame(0,VB2_BUF_STATE_DONE);
+	}
+}
+static void *idle_worker(void *arg) {
+	(void)arg;
+	irq(HDMIRX_DMA_IDLE_INT);
+	return NULL;
+}
+static void stop_test(bool timeout, bool off) {
+	struct vb2_queue q={&rx.stream};
+	setup(16);
+	prime(false);
+	irq(LINE_FLAG_INT_EN);
+	rx.clocks_off=off;
+	timeout_stop=timeout;
+	if (timeout) {
+		paused=true;
+		assert(!pthread_barrier_init(&pause_point,NULL,2));
+		assert(!pthread_create(&worker,NULL,idle_worker,NULL));
+		pthread_barrier_wait(&pause_point);
+	}
+	hdmirx_stop_streaming(&q);
+	if (timeout) assert(!pthread_barrier_destroy(&pause_point));
+	assert(delivered==3 && first.returned && second.returned && buffers[2].returned);
+	assert(!rx.stream.curr_buf && !rx.stream.next_buf && list_empty(&rx.stream.buf_head));
+	if (off) return;
+	assert(!regs[DMA_CONFIG4] && !regs[DMA_CONFIG6]);
+	delivered=0;
+	prime(false);
+	irq(LINE_FLAG_INT_EN);
+	complete_frame(0,VB2_BUF_STATE_DONE);
+}
 int main(void) {
+	coalesced(false);
+	coalesced(true);
+	for (int phase=0;phase<=4;phase++) {
+		boundary(false,phase);
+		boundary(true,phase);
+	}
+	for (int change=0;change<=5;change++) {
+		live_packet(29,change);
+		live_packet(30,change);
+	}
+	stop_test(false,false);
+	stop_test(true,false);
+	stop_test(false,true);
+	puts("PASS: filtered idle, first buffer, paired fields, late status, 30 rotating buffers, live AVI, stop and restart");
 	const u32 faults[]={0,HDMIRX_AXI_ERROR_INT_EN,FIFO_UNDERFLOW_INT_EN,
 		FIFO_OVERFLOW_INT_EN,LAST_FRAME_AXI_UNFINISH_INT_EN,HDMIRX_LOCK_DISABLE_INT};
 	for (unsigned i=0;i<sizeof(faults)/sizeof(faults[0]);i++) {
@@ -265,19 +528,19 @@ int main(void) {
 	for (int i=0;i<16;i++) {
 		setup(16);
 		switch (i) {
-		case 0: invalid=true; break;
+		case 0: regs[PKTDEC_AVIIF_PB3_0]^=1; break;
 		case 1: reset=true; break;
 		case 2: rx.have_avi=false; break;
 		case 3: regs[DEFRAMER_STATUS]=0; break;
-		case 4: packet.avi.video_code=0; break;
-		case 5: packet.avi.colorspace=1; break;
-		case 6: packet.avi.pixel_repeat=1; break;
+		case 4: avi(0,0,0,0); break;
+		case 5: avi(16,1,0,0); break;
+		case 6: avi(16,0,1,0); break;
 		case 7: regs[DMA_STATUS11]=40; break;
 		case 8: rx.timings.bt.interlaced=1; break;
 		case 9: regs[DMA_STATUS3]+=65536; break;
 		case 10: regs[CMU_TMDSQPCLK_FREQ]+=2; break;
-		case 11: packet.avi.video_code=31; regs[PKTDEC_AVIIF_PB7_4]=31; break;
-		case 12: regs[PKTDEC_AVIIF_PB7_4]=144; break;
+		case 11: avi(31,0,0,0); break;
+		case 12: avi(144,0,0,0); break;
 		case 13: regs[DMA_STATUS2]++; break;
 		case 14: regs[DMA_STATUS10]=0; break;
 		case 15: regs[DMA_CONFIG6]=HDMIRX_DMA_EN; break;
@@ -291,7 +554,7 @@ int main(void) {
 		if (i==8) regs[MAINUNIT_STATUS]=0;
 		if (i==9) regs[DMA_CONFIG9]=0;
 		if (i==10) regs[CMU_STATUS]=0;
-		if (i==11) regs[PKTDEC_AVIIF_PB7_4]=4;
+		if (i==11) avi(4,0,0,0);
 		hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT | (i<7?BIT(i):0));
 		assert(!rx.dma_vic && (regs[DMA_CONFIG7]&4095)==2);
 		for (int j=0;j<60;j++) hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
@@ -342,9 +605,9 @@ int main(void) {
 		case 3: vendor(2); break;
 		case 4: vendor(5); break;
 		case 5: regs[PKTDEC_VSIF_PB7_4]=0x140; break;
-		case 6: regs[PKTDEC_AVIIF_PB7_4]=16; break;
+		case 6: avi(16,0,0,0); break;
 		case 7: reset=true; break;
-		case 8: invalid=true; break;
+		case 8: regs[PKTDEC_AVIIF_PB3_0]^=1; break;
 		case 9: regs[PKTDEC_VSIF_PB3_0]+=255; break;
 		}
 		start();
@@ -391,7 +654,7 @@ int main(void) {
 		if (high[i]==97 || high[i]==102) qualify();
 		else assert(!rx.dma_vic);
 		for (int k=1;k<=3;k++) {
-			setup(high[i]); packet.avi.colorspace=k; start(); assert(!rx.dma_vic);
+			setup(high[i]); avi(high[i],k,0,0); start(); assert(!rx.dma_vic);
 			setup(high[i]); regs[DMA_STATUS11]|=k; start(); assert(!rx.dma_vic);
 			setup(high[i]); regs[DMA_STATUS11]=(4+k)<<3; start(); assert(!rx.dma_vic);
 		}

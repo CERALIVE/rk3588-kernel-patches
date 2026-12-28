@@ -14,7 +14,7 @@ are preserved in the [agent contract index](docs/agents/README.md).
 | **Target kernel** | `v7.2` (`8d3ae59288f1e7d58d76558a6ee96d533bc5019f`) |
 | **Why that kernel** | Armbian rk3588 `bleedingedge` → `KERNEL_MAJOR_MINOR=7.2` — derived in [`docs/PREFLIGHT.md`](docs/PREFLIGHT.md). Armbian itself still points that branch at `tag:v7.2-rc7`; we pin the **final** release deliberately. |
 | **Boards** | Radxa Rock 5B+, Orange Pi 5+ (both `BOARDFAMILY=rockchip-rk3588`) |
-| **Status** | **54 active members across 73 slots**, gated by `scripts/apply.sh` on `v7.2`. Nine byte-verified members carry `rk3588-media-island v2026.9.5`, which closes an RGA job-lifecycle race that could corrupt memory under sustained composition load. Rock 5B+ `edge-test` qualification passed on 2026-09-19 (8 clean + 8 engine-restart cycles + a 300 s soak with encoder/decoder/RGA loaded, no kernel fault report) and the board was restored to production. |
+| **Status** | **63 active members across 82 slots**, gated by `scripts/apply.sh` on `v7.2`. Nine byte-verified members carry `rk3588-media-island v2026.9.5`, which closes an RGA job-lifecycle race that could corrupt memory under sustained composition load. Rock 5B+ `edge-test` qualification passed on 2026-09-19 (8 clean + 8 engine-restart cycles + a 300 s soak with encoder/decoder/RGA loaded, no kernel fault report) and the board was restored to production. |
 
 ## What's in the series
 
@@ -44,8 +44,8 @@ of the boot. It is **not** the fix for the RK3588 RGA2 SError: it was tested as
 a candidate for that crash and lost 2 of 2 eligible runs.
 
 Upstream's numbering is preserved verbatim, gap included. First-party,
-backported, and island patches continue the same counter. 54 members are active
-across 73 slots: `0004` was never published, and eighteen retired ordinals stay
+backported, and island patches continue the same counter. 63 members are active
+across 82 slots: `0004` was never published, and eighteen retired ordinals stay
 burned.
 
 | | Patch | Source | What it does |
@@ -103,6 +103,15 @@ burned.
 | `0071` | HDMI live dimensions | `ceralive/` | Require DMA progress for a live size change and check lock on every retry. |
 | `0072` | HDMI power failure | `ceralive/` | Keep hardware access closed after failed resume and avoid double shutdown. |
 | `0073` | HDMI channel and PHY state | `ceralive/` | Use stereo until channel information arrives and fence late write completions. |
+| `0074` | HDMI audio recovery | `ceralive/` | Keep unsupported audio muted through open and rediscovery. |
+| `0075` | HDMI frame completion | `ceralive/` | Retain first-frame faults and drain the interrupt handler before buffer return. |
+| `0076` | HDMI stream start | `ceralive/` | Require a current link and matching buffer layout before DMA starts. |
+| `0077` | HDMI link recovery | `ceralive/` | Check reset and PHY setup before reporting a ready link. |
+| `0078` | HDMI device lifetime | `ceralive/` | Retain video state through final close and restore CEC on resume. |
+| `0079` | HDMI lock acquisition | `ceralive/` | Discover an already locked source and recheck it after settling. |
+| `0080` | HDMI shared registers | `ceralive/` | Preserve audio state during CEC and AVI updates. |
+| `0081` | HDMI format reporting | `ceralive/` | Respect padded NV24 stride and notify clients of live color range changes. |
+| `0082` | Late HDMI signal | `ceralive/` | Keep listening when a powered source starts sending video late. |
 
 Which of these have an upstream counterpart, how far along it is, and what would
 have to be true before a patch can be dropped, is tracked per patch in
@@ -121,7 +130,7 @@ have to be true before a patch can be dropped, is tracked per patch in
 
 Current audio behavior is characterized off hardware by
 [`tests/test_hdmirx_audio_v4.py`](tests/test_hdmirx_audio_v4.py), which executes
-the extracted v4 helpers, PCM setup and worker with the audio changes through `0073` applied:
+the extracted v4 helpers, PCM setup and worker with the audio changes through `0074` applied:
 
 - If the clock refuses setup on replug, an open capture retries full setup
   once per second using the recovered rate or the last accepted rate.
@@ -141,7 +150,8 @@ the extracted v4 helpers, PCM setup and worker with the audio changes through `0
   recovered rate updates the clock and routing before the same FIFO reset.
   With an invalid rate the FIFO still resets, but the stored rate, clock and
   channels stay unchanged; both paths requeue after 200 ms. If setting a valid
-  rate's clock fails, the worker preserves its recorded state and skips the reset.
+  rate's clock fails, the worker resets the FIFO at the retained clock and
+  clears its previous level before tracking resumes.
 - The worker does not inspect the Audio InfoFrame coding type. An ordinary
   non-PCM stream with a supported recovered rate follows the same format-change
   path; this does not implement decoding or prove usable PCM capture. HBR's
@@ -153,8 +163,8 @@ the extracted v4 helpers, PCM setup and worker with the audio changes through `0
   768 kHz transport instead disables only audio. The worker checks once
   per second until a supported rate returns, even if clock data disappears.
   Reconfiguring the open stream preserves this wait. Resume checks cable
-  presence before enabling audio. This does not decode HBR or change the
-  initial ALSA open policy.
+  presence before enabling audio. A confirmed unsupported rate also keeps
+  audio disabled on first open. This does not decode HBR.
 - The first nonzero FIFO level after setup, restart or an empty reading sets a
   baseline. The worker then nudges the reference clock in ppm steps.
   During ordinary tracking its next delay ranges from 200 to 500 ms, with
@@ -163,8 +173,8 @@ the extracted v4 helpers, PCM setup and worker with the audio changes through `0
   correction leaves the stored clock rate unchanged.
 - None of these worker paths sends a userspace format or jack notification,
   stops the ALSA stream, or renegotiates its parameters. At initial `hw_params`,
-  the recovered rate wins over the requested rate; an unavailable recovered
-  rate falls back to the request, then 48 kHz. Live source changes therefore
+  the recovered rate wins over the requested rate. Missing data without a
+  known unsupported rate falls back to the request, then 48 kHz. Live source changes therefore
   do not promise that an already-open userspace stream matches the new format.
 
 These are code-level findings for the current immutable series. Live audio
@@ -253,8 +263,8 @@ Requires Python 3, Git and a host C compiler named `cc` for the extracted-helper
 tests. This does not compile a kernel. Latest audio migration gate results and
 their limits: [AUDIO-V4-VALIDATION.md](docs/AUDIO-V4-VALIDATION.md).
 
-Everything below is executed verbatim by CI on every push and pull request, so it
-cannot silently rot.
+CI runs the same application script for every main push and every pull request
+that changes more than documentation, including test fixtures alone.
 
 ### The short way
 

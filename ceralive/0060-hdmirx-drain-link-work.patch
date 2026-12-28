@@ -1,5 +1,5 @@
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index e4e16a2..77ecc48 100644
+index 05688f3..1aab95a 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -823,7 +823,7 @@ static int hdmirx_set_edid(struct file *file, void *fh, struct v4l2_edid *edid)

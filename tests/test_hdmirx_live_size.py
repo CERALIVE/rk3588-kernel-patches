@@ -1,4 +1,8 @@
-"""Run the actual live-size decision and retry branch with a scripted receiver."""
+"""Keep the standalone 0059 regression cases before kernel application.
+
+tests/hdmirx-dma.sh runs the complete applied reader, including 0071 DMA
+progress, alternating modes and invalidation, in fixtures/hdmirx-live-query.c.in.
+"""
 
 from pathlib import Path
 import subprocess

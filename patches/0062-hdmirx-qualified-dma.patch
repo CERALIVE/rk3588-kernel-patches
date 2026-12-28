@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 05:39:00 +0000
-Subject: [PATCH 62/73] media: synopsys: hdmirx: qualify DMA timing on stable RGB input
+Subject: [PATCH 62/82] media: synopsys: hdmirx: qualify DMA timing on stable RGB input
 
 A transient DMA timing error can cost several frames on a stable
 input. Check the received video code against measured and applied
@@ -15,22 +15,22 @@ and patches/ is generated from it by scripts/build-series.py.
 scripts/verify-payload-parity.py holds it to the same
 added/removed-line parity the upstream lane gets.
 
-NOT upstream-bound: this targets the CeraLive device tree only and
+NOT upstream-bound: this targets the CeraLive kernel only and
 is not a submission to linux-media, linux-rockchip or the fork
 parent. No Signed-off-by is added, because a DCO assertion belongs
 to whoever actually submits it.
 
 ---
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index 1026910..bfa1f52 100644
+index 5cec22f..f9efba7 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -51,6 +51,8 @@
  #define HDMIRX_PLANE_Y					0
  #define HDMIRX_PLANE_CBCR				1
  #define FILTER_FRAME_CNT				6
-+#define DMA_STABLE_FRAMES			30
-+#define DMA_LOCK_FRAMES				2
++#define DMA_STABLE_FRAMES				30
++#define DMA_LOCK_FRAMES					2
  
  static int debug;
  module_param(debug, int, 0644);

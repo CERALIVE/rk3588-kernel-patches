@@ -118,7 +118,7 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
 # Type-C: default Rp, idle PM and the FUSB302 RX backport with local bookends.
-SERIES_TOTAL = 73
+SERIES_TOTAL = 82
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -1638,6 +1638,130 @@ SERIES += (
             "before issuing another write.",
         ),
     ),
+    Patch(
+        filename="0074-hdmirx-audio-recovery.patch",
+        ordinal=74,
+        subject="media: synopsys: hdmirx: keep unsupported audio muted across opens",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:10:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Distinguish missing clock data from unsupported transport on",
+            "first open and rediscovery. Gate I2S before disabling audio",
+            "and recover the FIFO even when a clock change fails.",
+        ),
+    ),
+    Patch(
+        filename="0075-hdmirx-dma-completion.patch",
+        ordinal=75,
+        subject="media: synopsys: hdmirx: retain faults on the first delivered frame",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:11:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Account for faults before the first eligible line interrupt.",
+            "Check the live AVI packet and drain the interrupt handler",
+            "before reclaiming buffers after a stop timeout.",
+        ),
+    ),
+    Patch(
+        filename="0076-hdmirx-start-format.patch",
+        ordinal=76,
+        subject="media: synopsys: hdmirx: validate the capture layout at stream start",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:12:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Require the queued format to match the hardware and reject",
+            "a link change during setup. Use the measured frame height",
+            "when choosing a default color matrix.",
+        ),
+    ),
+    Patch(
+        filename="0077-hdmirx-phy-recovery.patch",
+        ordinal=77,
+        subject="media: synopsys: hdmirx: check reset and link setup before reporting ready",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:13:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Use the reset operations supported by the RK3588 provider.",
+            "Do not count samples from a previous PHY configuration or",
+            "announce a link after a failed write.",
+        ),
+    ),
+    Patch(
+        filename="0078-hdmirx-device-lifetime.patch",
+        ordinal=78,
+        subject="media: synopsys: hdmirx: keep device state through final video close",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:14:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Keep open descriptors valid through removal and late probe",
+            "failure. Unwind control setup errors and restore CEC state",
+            "before enabling interrupts.",
+        ),
+    ),
+    Patch(
+        filename="0079-hdmirx-lock-acquisition.patch",
+        ordinal=79,
+        subject="media: synopsys: hdmirx: check lock across initial discovery and settling",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:35:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A stable source can lock before the interrupt is unmasked.",
+            "Always queue initial discovery. Refuse timer setup failure",
+            "and recheck the link before reporting a usable mode.",
+        ),
+    ),
+    Patch(
+        filename="0080-hdmirx-shared-registers.patch",
+        ordinal=80,
+        subject="media: synopsys: hdmirx: preserve audio state during CEC and AVI updates",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:36:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Use one locked update for the shared enable register.",
+            "Acknowledge only AVI in its handler so audio receipts survive.",
+        ),
+    ),
+    Patch(
+        filename="0081-hdmirx-format-metadata.patch",
+        ordinal=81,
+        subject="media: synopsys: hdmirx: respect NV24 padding and refresh color range",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:37:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Use twice the padded luma stride for contiguous NV24 chroma.",
+            "Recheck color range in process context without restarting DMA.",
+        ),
+    ),
+    Patch(
+        filename="0082-hdmirx-delayed-source.patch",
+        ordinal=82,
+        subject="media: synopsys: hdmirx: listen for video after initial signal timeout",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:50:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A powered source can start video after the acquisition window.",
+            "Keep a configured receiver listening for lock changes without",
+            "polling. Do not make capture ready until lock succeeds.",
+        ),
+    ),
 )
 
 
@@ -2521,8 +2645,10 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
             "whoever lands it on a stable tree -- the lore link above has the real one.",
         ]
     else:
+        # Preserve the original mail text for the published series through 0058.
+        scope = "device tree" if patch.ordinal <= 58 else "kernel"
         header += [
-            "NOT upstream-bound: this targets the CeraLive device tree only and",
+            f"NOT upstream-bound: this targets the CeraLive {scope} only and",
             "is not a submission to linux-media, linux-rockchip or the fork",
             "parent. No Signed-off-by is added, because a DCO assertion belongs",
             "to whoever actually submits it.",

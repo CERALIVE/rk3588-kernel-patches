@@ -8,7 +8,7 @@ colorimetry, and the HDMI-RX audio v4 backport plus its four first-party deltas
 (2026-09-05, PR #16 / `d95a630`) — and `0050`, the pmdomain idle-request unwind
 (2026-09-12). `0051` covers HDMI-RX no-signal logging (2026-09-12) and
 `0052` through `0058` cover Type-C detection, idle PM and PD RX (2026-12-16).
-`0059` through `0073` cover HDMI input timing, delivery and recovery (2026-12-28).
+`0059` through `0082` cover HDMI input timing, delivery and recovery (2026-12-28).
 **Previous full sweep:** 2026-08-08, at the `v7.1.7` base.
 **Collabora window check, 2026-09-06 (2026-08-29 → 2026-09-06):** the
 `notes-for-rockchip-3588` GitLab commit API listed ten commits in the window and
@@ -178,7 +178,7 @@ a verified row from a skipped one.
 
 ## Current series members
 
-The active series now has 43 members across 62 slots. Ten standalone-rkvenc
+The active series now has 63 members across 82 slots. Ten standalone-rkvenc
 members moved byte-unchanged to `retired/` after `rk3588-media-island v2026.9.0`
 re-expressed their intent as maintained source and permanent tests. The nine
 island rows name the release components; their exact tag, commit and asset digest
@@ -242,6 +242,15 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0071` HDMI timing progress | `ceralive/` | `first-party-no-upstream` | Retire when the base rejects frozen live samples and rechecks signal lock on retries | 2026-12-28 | Ignore zero totals |
 | `0072` HDMI powered access | `ceralive/` | `first-party-no-upstream` | Retire when the base fences register access and removal after failed resume | 2026-12-28 | Keep EDID closed until the controller is ready |
 | `0073` HDMI packet and write receipts | `ceralive/` | `first-party-no-upstream` | Retire when channel routing requires current metadata and PHY timeouts cannot affect later writes | 2026-12-28 | Require a PHY reset after timeout |
+| `0074` HDMI audio recovery | `ceralive/` | `first-party-no-upstream` | Retire when unsupported audio remains disabled across open and rediscovery and clock errors leave the FIFO recoverable | 2026-12-28 | Preserve fallback for missing clock data |
+| `0075` HDMI frame completion | `ceralive/` | `first-party-no-upstream` | Retire when the base preserves first-frame faults and drains DMA interrupts on timeout | 2026-12-28 | Validate live AVI metadata |
+| `0076` HDMI stream start | `ceralive/` | `first-party-no-upstream` | Retire when stream start checks link changes and enforces the hardware buffer layout | 2026-12-28 | Use measured height for the default matrix |
+| `0077` HDMI link recovery | `ceralive/` | `first-party-no-upstream` | Retire when reset and PHY errors prevent link publication and recovery is bounded | 2026-12-28 | Keep an empty EDID disabled |
+| `0078` HDMI device lifetime | `ceralive/` | `first-party-no-upstream` | Retire when video lifetime covers final close, failed probe unwinds and resume restores CEC | 2026-12-28 | Preserve open handles during removal |
+| `0079` HDMI lock acquisition | `ceralive/` | `first-party-no-upstream` | Retire when initial discovery handles existing lock and rechecks it after settling | 2026-12-28 | Treat timer failure as an acquisition failure |
+| `0080` HDMI shared registers | `ceralive/` | `first-party-no-upstream` | Retire when CEC and AVI updates preserve audio enable and packet receipts | 2026-12-28 | No change to reconnect invalidation |
+| `0081` HDMI format reporting | `ceralive/` | `first-party-no-upstream` | Retire when NV24 uses padded stride and range-only changes notify capture clients | 2026-12-28 | Check current metadata before notifying |
+| `0082` Late HDMI signal | `ceralive/` | `first-party-no-upstream` | Retire when a powered source can begin video after acquisition times out without a new cable event | 2026-12-28 | Arm lock interrupts without polling |
 <!-- current-series: end -->
 
 ## FUSB302 screening

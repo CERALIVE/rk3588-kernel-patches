@@ -1,13 +1,13 @@
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index 1026910..bfa1f52 100644
+index 5cec22f..f9efba7 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -51,6 +51,8 @@
  #define HDMIRX_PLANE_Y					0
  #define HDMIRX_PLANE_CBCR				1
  #define FILTER_FRAME_CNT				6
-+#define DMA_STABLE_FRAMES			30
-+#define DMA_LOCK_FRAMES				2
++#define DMA_STABLE_FRAMES				30
++#define DMA_LOCK_FRAMES					2
  
  static int debug;
  module_param(debug, int, 0644);

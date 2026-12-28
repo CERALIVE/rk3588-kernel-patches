@@ -14,8 +14,9 @@ pinned to latest stable major; the ~2 GB kernel clone cached. Jobs:
 | `preflight` | CeraLive's own pin is valid; Armbian mapping is informational only |
 | `apply` | `scripts/apply.sh` — the real `git am` against the pinned tag |
 
-`apply` is the gate. It runs the same script the README tells humans to run, so a
-broken instruction is a red build.
+`apply` runs the same script the README tells humans to run. Only documentation-only
+pull requests can skip it. Fixture-only changes run the applied kernel checks.
+`patch-apply summary` rejects failures, cancellations and unexpected skips.
 
 **No workflow restates a pinned coordinate.** The `apply` matrix used to be
 `tag: [v7.1.5]`, which meant a `KERNEL_TAG` bump left CI proving the series

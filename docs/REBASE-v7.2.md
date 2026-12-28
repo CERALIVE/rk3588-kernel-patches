@@ -105,6 +105,32 @@ Subsequent first-party changes alter the driver:
   Use stereo until current channel metadata arrives (RK3588 TRM Part 2,
   `PKT_2_INT_STATUS` bit 13). Mask and drain a timed-out PHY write and
   refuse subsequent writes until the next PHY reset.
+* `0062` formatting: align both DMA constants with the preceding definitions
+  at column 57. Refresh the C file index lines in `0060` through `0062` and
+  `0068` through `0073` to describe the actual intermediate files. No values
+  or control flow change. The original `0047` and `0048` payloads remain intact.
+* `0074`: Separate missing clock data from confirmed unsupported transport
+  through first open and resume. Disable I2S before global audio, enable
+  global audio first on setup, and reset the FIFO at the retained clock
+  after a failed rate change.
+* `0075`: Associate errors with the first eligible frame, acknowledge sampled
+  interrupts, check live AVI data and drain the handler on stop timeout.
+* `0076`: Validate the link generation, negotiated layout and buffer sizes at
+  stream start. Choose the default color matrix from the measured height.
+* `0077`: Use the reset provider's assert and deassert operations. Reject
+  partial PHY setup, bound retries, restart lock counting after reset and
+  keep an empty EDID disabled.
+* `0078`: Hold the video device's state until final close, unwind allocation
+  failures and replay CEC adapter state before enabling interrupts.
+* `0079`: Schedule first discovery even without another interrupt. Treat
+  missing timer completion or loss of lock during settling as a failed
+  acquisition. Recheck signal before returning to normal interrupts.
+* `0080`: Update the shared enable register under one lock. Clear only
+  the AVI receipt in its interrupt handler, not the audio receipts.
+* `0081`: Derive NV24 chroma stride from the padded luma stride. Validate
+  live color range changes in a worker before notifying clients.
+* `0082`: After a no-signal timeout on a powered source, keep HPD high
+  and listen for lock interrupts. Hardware setup failures remain bounded.
 
 The helper tests simulate the packet and FIFO registers. They do not
 qualify physical reconnection, suspend or long-term synchronization.

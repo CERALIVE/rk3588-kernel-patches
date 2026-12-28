@@ -38,6 +38,8 @@ static struct snps_hdmirx_dev rx;
 static u32 regs[0x5100];
 static int waits;
 static bool lost, advance, unlock_on_wait;
+static const u32 *next_size;
+static unsigned remaining, invalid_waits;
 static bool signal_not_lock(struct snps_hdmirx_dev *d)
 {
 	assert(d == &rx);
@@ -50,17 +52,46 @@ static u32 hdmirx_readl(struct snps_hdmirx_dev *d, u32 reg)
 }
 static void usleep_range(u32 low, u32 high)
 {
-	assert(low < high && ++waits <= 2);
+	if (next_size) {
+		assert(remaining && high == low + 1000);
+		if (low == 10000)
+			assert(++invalid_waits == 1);
+		else
+			assert(low == 16684 && ++waits <= 2);
+		regs[DMA_STATUS2] = *next_size++;
+		remaining--;
+	} else {
+		assert(low < high && ++waits <= 2);
+		regs[DMA_STATUS2] = (1280U << 16) | 720;
+	}
 	lost = unlock_on_wait;
 	if (advance)
 		rx.stream.sequence++;
-	regs[DMA_STATUS2] = (1280U << 16) | 720;
 	regs[DMA_STATUS3] = (1650U << 16) | 750;
 }
 #include "query.inc"
+
+static int query_sizes(struct v4l2_dv_timings *t, const u32 *sizes, unsigned count)
+{
+	int ret;
+
+	waits = invalid_waits = 0;
+	regs[DMA_STATUS2] = sizes[0];
+	next_size = sizes + 1;
+	remaining = count - 1;
+	ret = hdmirx_get_detected_timings(&rx, t);
+	next_size = NULL;
+	assert(!remaining && !rx.work_lock);
+	return ret;
+}
+#define QUERY(...) query_sizes(&t, (u32[]){__VA_ARGS__}, sizeof((u32[]){__VA_ARGS__}) / sizeof(u32))
+
 int main(void)
 {
 	struct v4l2_dv_timings t;
+	const u32 a = (1280U << 16) | 720;
+	const u32 b = (1280U << 16) | 600;
+	const u32 c = (1024U << 16) | 720;
 	rx.timings.bt.width = 1920;
 	rx.timings.bt.height = 1080;
 	rx.color_depth = 24;
@@ -87,5 +118,14 @@ int main(void)
 	waits = 0;
 	regs[DMA_STATUS3] = 0;
 	assert(!hdmirx_get_detected_timings(&rx, &t) && waits == 2 && !rx.work_lock);
-	puts("PASS: stalled DMA, advancing mode, unlock during retry, zero totals");
+	/* DMA advances throughout. Neither a shared width nor a shared height
+	 * confirms a change, and a bad latch breaks consecutive observations. */
+	assert(QUERY(a, b, a) == -ERANGE && waits == 2 && !invalid_waits);
+	assert(QUERY(a, c, a) == -ERANGE && waits == 2 && !invalid_waits);
+	assert(!QUERY(a, b, b) && waits == 2 && !invalid_waits);
+	assert(t.bt.width == 1280 && t.bt.height == 600);
+	assert(!QUERY(a, 0, a, a) && waits == 2 && invalid_waits == 1);
+	assert(t.bt.width == 1280 && t.bt.height == 720);
+	assert(QUERY(a, 0, a, b) == -ERANGE && waits == 2 && invalid_waits == 1);
+	puts("PASS: stalled DMA, advancing mode, unlock during retry, zero totals, alternating sizes, invalidation");
 }

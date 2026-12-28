@@ -1,0 +1,285 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 18:14:00 +0000
+Subject: [PATCH 78/82] media: synopsys: hdmirx: keep device state through final video close
+
+Keep open descriptors valid through removal and late probe
+failure. Unwind control setup errors and restore CEC state
+before enabling interrupts.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0078-hdmirx-device-lifetime.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 558b658..74f11f8 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -27,6 +27,7 @@
+ #include <linux/property.h>
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
++#include <linux/slab.h>
+ #include <linux/v4l2-dv-timings.h>
+ #include <linux/workqueue.h>
+ 
+@@ -783,7 +784,6 @@ static void hdmirx_plugout(struct snps_hdmirx_dev *hdmirx_dev)
+ 		vb2_queue_error(&stream->buf_queue);
+ 	mutex_unlock(&hdmirx_dev->stream_lock);
+ 
+-	/* will be NULL on driver removal */
+ 	if (hdmirx_dev->rgb_range)
+ 		v4l2_ctrl_s_ctrl(hdmirx_dev->rgb_range, V4L2_DV_RGB_RANGE_AUTO);
+ 
+@@ -2318,12 +2318,15 @@ static int hdmirx_register_stream_vdev(struct hdmirx_stream *stream)
+ 
+ 	video_set_drvdata(vdev, stream);
+ 
+-	hdmirx_init_vb2_queue(&stream->buf_queue, stream,
+-			      V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++	ret = hdmirx_init_vb2_queue(&stream->buf_queue, stream,
++				    V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE);
++	if (ret)
++		return ret;
+ 	vdev->queue = &stream->buf_queue;
+ 
+ 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+ 	if (ret < 0) {
++		vb2_queue_release(vdev->queue);
+ 		v4l2_err(v4l2_dev, "video_register_device failed: %d\n", ret);
+ 		return ret;
+ 	}
+@@ -3207,6 +3210,10 @@ static int hdmirx_enable(struct device *dev)
+ 	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock)
+ 		WRITE_ONCE(hdmirx_dev->clocks_off, false);
+ 
++	/* On resume, restore the adapter before EDID, HPD and IRQs. */
++	if (hdmirx_dev->cec)
++		snps_hdmirx_cec_restore(hdmirx_dev->cec);
++
+ 	return 0;
+ }
+ 
+@@ -3281,7 +3288,6 @@ static __maybe_unused int hdmirx_suspend(struct device *dev)
+ 
+ 	hdmirx_disable_irq(dev);
+ 
+-	/* TODO store CEC HW state */
+ 	disable_irq(hdmirx_dev->cec->irq);
+ 
+ 	ret = hdmirx_disable(dev);
+@@ -3333,7 +3339,6 @@ static __maybe_unused int hdmirx_resume(struct device *dev)
+ unlock:
+ 	mutex_unlock(&hdmirx_dev->audio_lock);
+ 
+-	/* TODO restore CEC HW state */
+ 	enable_irq(hdmirx_dev->cec->irq);
+ 
+ 	/* Restore receiver IRQs and hotplug detection even if audio failed. */
+@@ -3828,6 +3833,23 @@ static int hdmirx_register_audio_device(struct snps_hdmirx_dev *hdmirx_dev)
+ 	return 0;
+ }
+ 
++static void hdmirx_release(struct v4l2_device *v4l2_dev)
++{
++	struct snps_hdmirx_dev *rx = container_of(v4l2_dev, struct snps_hdmirx_dev,
++						  v4l2_dev);
++
++	v4l2_ctrl_handler_free(&rx->hdl);
++	kfree(rx);
++}
++
++static void hdmirx_unregister(void *data)
++{
++	struct v4l2_device *v4l2_dev = data;
++
++	v4l2_device_unregister(v4l2_dev);
++	v4l2_device_put(v4l2_dev);
++}
++
+ static int hdmirx_probe(struct platform_device *pdev)
+ {
+ 	struct snps_hdmirx_dev *hdmirx_dev;
+@@ -3837,10 +3859,6 @@ static int hdmirx_probe(struct platform_device *pdev)
+ 	struct v4l2_device *v4l2_dev;
+ 	int ret;
+ 
+-	hdmirx_dev = devm_kzalloc(dev, sizeof(*hdmirx_dev), GFP_KERNEL);
+-	if (!hdmirx_dev)
+-		return -ENOMEM;
+-
+ 	/*
+ 	 * RK3588 HDMIRX SoC integration doesn't use IOMMU and can
+ 	 * address only first 32bit of the physical address space.
+@@ -3849,9 +3867,30 @@ static int hdmirx_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	hdmirx_dev = kzalloc_obj(*hdmirx_dev);
++	if (!hdmirx_dev)
++		return -ENOMEM;
++
+ 	hdmirx_dev->dev = dev;
+ 	dev_set_drvdata(dev, hdmirx_dev);
+ 
++	/*
++	 * Drop the driver's reference after the managed IRQs are freed.
++	 * A registered video node holds its own until the last close,
++	 * including when CEC registration fails after publication.
++	 */
++	v4l2_dev = &hdmirx_dev->v4l2_dev;
++	v4l2_dev->release = hdmirx_release;
++	strscpy(v4l2_dev->name, dev_name(dev), sizeof(v4l2_dev->name));
++	ret = v4l2_device_register(dev, v4l2_dev);
++	if (ret) {
++		kfree(hdmirx_dev);
++		return dev_err_probe(dev, ret, "v4l2 device registration failed\n");
++	}
++	ret = devm_add_action_or_reset(dev, hdmirx_unregister, v4l2_dev);
++	if (ret)
++		return ret;
++
+ 	ret = hdmirx_parse_dt(hdmirx_dev);
+ 	if (ret)
+ 		return ret;
+@@ -3899,9 +3938,6 @@ static int hdmirx_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		goto err_pm;
+ 
+-	v4l2_dev = &hdmirx_dev->v4l2_dev;
+-	strscpy(v4l2_dev->name, dev_name(dev), sizeof(v4l2_dev->name));
+-
+ 	hdl = &hdmirx_dev->hdl;
+ 	v4l2_ctrl_handler_init(hdl, 3);
+ 
+@@ -3914,8 +3950,6 @@ static int hdmirx_probe(struct platform_device *pdev)
+ 						       V4L2_DV_RGB_RANGE_FULL, 0,
+ 						       V4L2_DV_RGB_RANGE_AUTO);
+ 
+-	hdmirx_dev->rgb_range->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+-
+ 	hdmirx_dev->content_type =
+ 		v4l2_ctrl_new_std_menu(hdl, NULL, V4L2_CID_DV_RX_IT_CONTENT_TYPE,
+ 				       V4L2_DV_IT_CONTENT_TYPE_NO_ITC, 0,
+@@ -3926,20 +3960,15 @@ static int hdmirx_probe(struct platform_device *pdev)
+ 		dev_err_probe(dev, ret, "v4l2 ctrl handler init failed\n");
+ 		goto err_pm;
+ 	}
+-	hdmirx_dev->v4l2_dev.ctrl_handler = hdl;
+-
+-	ret = v4l2_device_register(dev, &hdmirx_dev->v4l2_dev);
+-	if (ret < 0) {
+-		dev_err_probe(dev, ret, "v4l2 device registration failed\n");
+-		goto err_hdl;
+-	}
++	hdmirx_dev->rgb_range->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	v4l2_dev->ctrl_handler = hdl;
+ 
+ 	stream = &hdmirx_dev->stream;
+ 	stream->hdmirx_dev = hdmirx_dev;
+ 	ret = hdmirx_register_stream_vdev(stream);
+ 	if (ret < 0) {
+ 		dev_err_probe(dev, ret, "video device registration failed\n");
+-		goto err_unreg_v4l2_dev;
++		goto err_pm;
+ 	}
+ 
+ 	ret = hdmirx_register_cec(hdmirx_dev, pdev);
+@@ -3968,10 +3997,6 @@ static int hdmirx_probe(struct platform_device *pdev)
+ 
+ err_unreg_video_dev:
+ 	vb2_video_unregister_device(&hdmirx_dev->stream.vdev);
+-err_unreg_v4l2_dev:
+-	v4l2_device_unregister(&hdmirx_dev->v4l2_dev);
+-err_hdl:
+-	v4l2_ctrl_handler_free(&hdmirx_dev->hdl);
+ err_pm:
+ 	hdmirx_disable(dev);
+ 
+@@ -4005,12 +4030,6 @@ static void hdmirx_remove(struct platform_device *pdev)
+ 	snps_hdmirx_cec_unregister(hdmirx_dev->cec);
+ 
+ 	vb2_video_unregister_device(&hdmirx_dev->stream.vdev);
+-	v4l2_ctrl_handler_free(&hdmirx_dev->hdl);
+-	v4l2_device_unregister(&hdmirx_dev->v4l2_dev);
+-
+-	/* touched by hdmirx_disable()->hdmirx_plugout() */
+-	hdmirx_dev->rgb_range = NULL;
+-	hdmirx_dev->content_type = NULL;
+ 
+ 	if (!hdmirx_dev->clocks_off)
+ 		hdmirx_disable(dev);
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c
+index 99f597b..89bde06 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c
+@@ -154,6 +154,30 @@ static irqreturn_t hdmirx_cec_thread(int irq, void *data)
+ 	return IRQ_HANDLED;
+ }
+ 
++static void hdmirx_cec_start(struct hdmirx_cec *cec)
++{
++	if (cec->ops->enable)
++		cec->ops->enable(cec->hdmirx);
++	hdmirx_cec_update_bits(cec, GLOBAL_SWENABLE, CEC_ENABLE, CEC_ENABLE);
++	hdmirx_cec_update_bits(cec, CEC_CONFIG, RX_AUTO_DRIVE_ACKNOWLEDGE,
++			       RX_AUTO_DRIVE_ACKNOWLEDGE);
++	hdmirx_cec_write(cec, CEC_ADDR, cec->addresses);
++	hdmirx_cec_write(cec, CEC_INT_MASK_N,
++			  CECTX_LINE_ERR | CECTX_NACK | CECRX_EOM | CECTX_DONE);
++}
++
++void snps_hdmirx_cec_restore(struct hdmirx_cec *cec)
++{
++	guard(mutex)(&cec->adap->lock);
++
++	hdmirx_cec_write(cec, CEC_INT_MASK_N, 0);
++	hdmirx_cec_write(cec, CEC_INT_CLEAR, ~0);
++	hdmirx_cec_write(cec, CEC_TX_COUNT, 0);
++	/* Unlike a fresh enable, retain the addresses claimed by the core. */
++	if (cec->adap->is_enabled)
++		hdmirx_cec_start(cec);
++}
++
+ static int hdmirx_cec_enable(struct cec_adapter *adap, bool enable)
+ {
+ 	struct hdmirx_cec *cec = cec_get_drvdata(adap);
+@@ -164,15 +188,8 @@ static int hdmirx_cec_enable(struct cec_adapter *adap, bool enable)
+ 		if (cec->ops->disable)
+ 			cec->ops->disable(cec->hdmirx);
+ 	} else {
+-		unsigned int irqs;
+-
+-		hdmirx_cec_log_addr(cec->adap, CEC_LOG_ADDR_INVALID);
+-		if (cec->ops->enable)
+-			cec->ops->enable(cec->hdmirx);
+-		hdmirx_cec_update_bits(cec, GLOBAL_SWENABLE, CEC_ENABLE, CEC_ENABLE);
+-
+-		irqs = CECTX_LINE_ERR | CECTX_NACK | CECRX_EOM | CECTX_DONE;
+-		hdmirx_cec_write(cec, CEC_INT_MASK_N, irqs);
++		cec->addresses = 0;
++		hdmirx_cec_start(cec);
+ 	}
+ 
+ 	return 0;
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.h b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.h
+index 1b10da5..2747a29 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.h
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.h
+@@ -38,6 +38,7 @@ struct hdmirx_cec {
+ };
+ 
+ struct hdmirx_cec *snps_hdmirx_cec_register(struct hdmirx_cec_data *data);
++void snps_hdmirx_cec_restore(struct hdmirx_cec *cec);
+ void snps_hdmirx_cec_unregister(struct hdmirx_cec *cec);
+ 
+ #endif /* DW_HDMI_RX_CEC_H */

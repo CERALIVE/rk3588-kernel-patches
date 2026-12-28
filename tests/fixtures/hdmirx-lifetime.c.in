@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef uint32_t u32;
+typedef uint8_t u8;
+struct cec_msg { int unused; };
+#include "snps_hdmirx_cec.h"
+struct cec_adapter { bool is_enabled, lock; struct hdmirx_cec *priv; };
+struct v4l2_ctrl { int flags; };
+struct v4l2_ctrl_handler { int error; bool allocated; struct v4l2_ctrl ctrl[3]; };
+struct v4l2_device {
+	int refs;
+	void (*release)(struct v4l2_device *);
+	struct v4l2_ctrl_handler *ctrl_handler;
+};
+struct video_device {
+	struct v4l2_device *v4l2_dev;
+	void *ioctl_ops, *fops, *release, *lock, *queue;
+	int minor, device_caps, vfl_dir;
+};
+struct hdmirx_stream {
+	struct snps_hdmirx_dev *hdmirx_dev;
+	struct video_device vdev;
+	int vlock, buf_queue;
+	void *curr_buf, *next_buf;
+};
+struct snps_hdmirx_dev {
+	struct device *dev;
+	struct v4l2_device v4l2_dev;
+	struct v4l2_ctrl_handler hdl;
+	struct v4l2_ctrl *rgb_range, *detect_tx_5v_ctrl, *content_type;
+	struct hdmirx_stream stream;
+	struct hdmirx_cec *cec;
+	bool clocks_off, audio_removing, edid_ready;
+	bool axi_fault;
+	bool rst_lock, plugged;
+	int avi_pkt_rcv, edid_blocks_written;
+	u8 link_retries;
+	int delayed_work_res_change;
+	int cur_fmt_fourcc, timings, colorimetry;
+	void *audio_pdev, *debugfs_dir, *infoframes;
+	u32 *regs;
+};
+struct device {
+	struct snps_hdmirx_dev *rx;
+	void (*cleanup)(void *);
+	void *data;
+};
+struct platform_device { struct device dev; };
+
+enum { OK, HANDLER, POWER, RGB, CONTENT, QUEUE, VIDEO, CEC, ACTION, ASSERT_RESET, RELEASE_RESET };
+static int fault, controls, freed, clocks, queues, handlers, registered;
+static bool held, published;
+static struct hdmirx_cec adapter;
+static int hdmirx_v4l2_ioctl_ops, hdmirx_fops;
+#define container_of(p,t,m) ((t *)((char *)(p) - offsetof(t,m)))
+#define kzalloc_obj(x) calloc(1, sizeof(x))
+#define kfree(x) do { freed++; free(x); } while (0)
+#define dev_get_drvdata(d) ((d)->rx)
+#define dev_set_drvdata(d,p) ((d)->rx = (p))
+#define dev_err_probe(d,e,...) report(e)
+static int report(int err) { return err; }
+#define dev_warn(...) ((void)0)
+#define dev_err(...) ((void)0)
+#define v4l2_dbg(a,b,v,...) ((void)(v))
+#define v4l2_err(a,...) ((void)(a))
+#define strscpy(...) ((void)0)
+#define dma_set_mask_and_coherent(...) 0
+#define hdmirx_parse_dt(...) 0
+#define hdmirx_setup_irq(...) 0
+#define devm_platform_ioremap_resource(...) NULL
+#define IS_ERR(p) false
+#define PTR_ERR(p) (-EINVAL)
+#define mutex_init(...) ((void)0)
+#define mutex_lock(...) ((void)0)
+#define mutex_unlock(...) ((void)0)
+#define scoped_guard(...) if (true)
+#define raw_spin_lock_init(...) ((void)0)
+#define spin_lock_init(...) ((void)0)
+#define init_completion(...) ((void)0)
+#define INIT_DELAYED_WORK(...) ((void)0)
+#define INIT_WORK(...) ((void)0)
+#define disable_delayed_work(...) ((void)0)
+#define V4L2_PIX_FMT_BGR24 1
+#define cea640x480 1
+#define hdmirx_avi_colorimetry(...) 1
+#define pinctrl_pm_select_default_state(...) 0
+#define clk_bulk_prepare_enable(...) (clocks++, 0)
+#define clk_bulk_disable_unprepare(...) do { assert(clocks == 1); clocks--; } while (0)
+static int reset_step(int step) { return fault == step ? -EIO : 0; }
+#define reset_control_bulk_assert(...) reset_step(ASSERT_RESET)
+#define reset_control_bulk_deassert(...) reset_step(RELEASE_RESET)
+#define usleep_range(...) ((void)0)
+#define WRITE_ONCE(x,v) ((x) = (v))
+#define hdmirx_init(...) 0
+#define hdmirx_disable(d) do { assert(!published && clocks == 1); clocks--; } while (0)
+#define hdmirx_enable_irq(...) ((void)0)
+#define hdmirx_disable_irq(...) ((void)0)
+#define disable_irq(...) ((void)0)
+#define hdmirx_register_cec(rx,p) (fault == CEC ? -ENOMEM : ((rx)->cec = &adapter, 0))
+#define snps_hdmirx_cec_unregister(...) ((void)0)
+#define hdmirx_load_default_edid(...) ((void)0)
+#define debugfs_create_dir(...) NULL
+#define v4l2_debugfs_if_alloc(...) NULL
+#define v4l2_debugfs_if_free(...) ((void)0)
+#define debugfs_remove_recursive(...) ((void)0)
+#define hdmirx_register_audio_device(...) 0
+#define hdmirx_audio_stop(...) ((void)0)
+#define platform_device_unregister(...) ((void)0)
+
+static int devm_add_action_or_reset(struct device *dev, void (*fn)(void *), void *data)
+{
+	if (fault == ACTION) {
+		fn(data);
+		return -ENOMEM;
+	}
+	dev->cleanup = fn;
+	dev->data = data;
+	return 0;
+}
+
+#define v4l2_device_register(d,v) (registered++, (v)->refs = 1, 0)
+#define v4l2_device_unregister(v) (registered--)
+static void v4l2_device_put(struct v4l2_device *v)
+{
+	if (!--v->refs && v->release)
+		v->release(v);
+}
+
+#define V4L2_CTRL_FLAG_READ_ONLY 8
+#define v4l2_ctrl_handler_init(h,n) do { \
+	if (fault == HANDLER) (h)->error = -ENOMEM; \
+	else { (h)->allocated = true; handlers++; } \
+} while (0)
+#define v4l2_ctrl_handler_free(h) do { if ((h)->allocated) handlers--; } while (0)
+#define v4l2_ctrl_new_std(h,...) new_ctrl(h)
+#define v4l2_ctrl_new_std_menu(h,...) new_ctrl(h)
+static struct v4l2_ctrl *new_ctrl(struct v4l2_ctrl_handler *h)
+{
+	if (fault == POWER + controls)
+		h->error = -ENOMEM;
+	return h->error ? NULL : &h->ctrl[controls++];
+}
+
+#define INIT_LIST_HEAD(...) ((void)0)
+#define init_waitqueue_head(...) ((void)0)
+#define video_device_release_empty NULL
+#define V4L2_CAP_VIDEO_CAPTURE_MPLANE 1
+#define V4L2_CAP_STREAMING 2
+#define VFL_DIR_RX 0
+#define video_set_drvdata(...) ((void)0)
+#define hdmirx_init_vb2_queue(...) (fault == QUEUE ? -ENOMEM : (queues++, 0))
+#define vb2_queue_release(q) (queues--)
+#define video_register_device(v,...) publish(v)
+static int publish(struct video_device *v)
+{
+	assert(queues == 1 && v->v4l2_dev->ctrl_handler->ctrl[1].flags == V4L2_CTRL_FLAG_READ_ONLY);
+	if (fault == VIDEO)
+		return -ENOMEM;
+	v->v4l2_dev->refs++;
+	published = true;
+	return 0;
+}
+
+static void vb2_video_unregister_device(struct video_device *v)
+{
+	assert(published && clocks);
+	published = false;
+	vb2_queue_release(v->queue);
+	if (!held)
+		v4l2_device_put(v->v4l2_dev);
+}
+
+#define BIT(n) (1U << (n))
+#include "registers.inc"
+#define CEC_LOG_ADDR_INVALID 255
+#define cec_get_drvdata(a) ((a)->priv)
+static void unlock(bool **lock);
+#define guard(type) bool *locked __attribute__((cleanup(unlock))) = take_lock
+static bool *take_lock(bool *lock) { assert(!*lock); *lock = true; return lock; }
+static u32 regs[CEC_INT_CLEAR + 1];
+static struct snps_hdmirx_dev *active;
+static bool audio_waiting, audio_enable;
+static u32 late_receipts;
+
+static void check_access(void)
+{
+	assert(active->rst_lock && !active->clocks_off);
+	if (active->cec)
+		assert(active->cec->adap->lock);
+}
+
+static u32 readl(u32 *reg)
+{
+	check_access();
+	u32 value = *reg;
+	if (reg == &regs[PKT_2_INT_STATUS])
+		*reg |= late_receipts;
+	return value;
+}
+
+static void writel(u32 value, u32 *reg)
+{
+	check_access();
+	if (reg == &regs[PKT_2_INT_CLEAR])
+		regs[PKT_2_INT_STATUS] &= ~value;
+	*reg = value;
+}
+
+#define complete(p) do { assert(!(regs[PKT_2_INT_STATUS] & PKTDEC_AVIIF_RCV_IRQ)); (*(p))++; } while (0)
+#define hdmirx_pulse_axi(rx) 0
+#define hdmirx_retry_link(rx) assert(false)
+#define hdmirx_submodule_init(rx) 0
+#define hdmirx_hpd_ctrl(rx,on) assert((on) && !(regs[PKT_2_INT_STATUS] & (PKTDEC_ACR_RCV_IRQ | PKTDEC_AUDIF_RCV_IRQ)))
+#define hdmirx_phy_config(rx) 0
+#define hdmirx_interrupts_setup(rx,on) ((void)0)
+#define hdmirx_audio_link(rx,on) ((void)0)
+#define msecs_to_jiffies(ms) (ms)
+#define queue_delayed_work(wq, work, delay) do { \
+	assert(active->plugged && (delay) == 50); \
+	assert((work) == &active->delayed_work_res_change); \
+	discoveries++; \
+} while (0)
+static int discoveries;
+#include "driver.inc"
+
+/* Run the competing audio writer at the first legal release of rst_lock. */
+static void unlock(bool **lock)
+{
+	**lock = false;
+	if (audio_waiting && *lock == &active->rst_lock) {
+		audio_waiting = false;
+		hdmirx_update_bits(active, GLOBAL_SWENABLE, AUDIO_ENABLE,
+				   audio_enable ? AUDIO_ENABLE : 0);
+	}
+}
+
+static void probe_and_detach(int failure, bool hold_open)
+{
+	struct platform_device p = {};
+	fault = failure;
+	held = hold_open;
+	freed = controls = 0;
+	assert(hdmirx_probe(&p) == (failure ? -ENOMEM : 0));
+	if (!failure)
+		hdmirx_remove(&p);
+	assert(!published && !queues && !clocks);
+	if (p.dev.cleanup)
+		p.dev.cleanup(p.dev.data);
+	assert(!registered);
+	if (held) {
+		assert(!freed && handlers == 1);
+		struct video_device *v = &p.dev.rx->stream.vdev;
+		assert(v->queue && v->lock && v->v4l2_dev->ctrl_handler);
+		v4l2_device_put(v->v4l2_dev);
+	}
+	assert(freed == 1 && !handlers);
+}
+
+static void reset_with_same_edid(bool enabled)
+{
+	struct cec_adapter adap = { .priv = &adapter, .is_enabled = enabled, .lock = true };
+	struct snps_hdmirx_dev rx = { .cec = &adapter, .regs = regs };
+	struct device dev = { .rx = &rx };
+	active = &rx;
+	adapter = (struct hdmirx_cec){ .adap = &adap, .ops = &hdmirx_cec_ops, .hdmirx = &rx };
+	hdmirx_cec_enable(&adap, true);
+	hdmirx_cec_log_addr(&adap, 1);
+	hdmirx_cec_log_addr(&adap, 4);
+	if (!enabled)
+		hdmirx_cec_enable(&adap, false);
+	adap.lock = false;
+	rx.clocks_off = true;
+	rx.axi_fault = true;
+	rx.link_retries = 2;
+	memset(regs, 0, sizeof(regs));
+	regs[GLOBAL_SWENABLE] = 16;
+	for (fault = ASSERT_RESET; fault <= RELEASE_RESET; fault++) {
+		assert(hdmirx_enable(&dev) == -EIO);
+		assert(!clocks && rx.clocks_off && rx.axi_fault && rx.link_retries == 2);
+		assert(regs[GLOBAL_SWENABLE] == 16 && !regs[CEC_ADDR]);
+	}
+	fault = OK;
+	assert(!hdmirx_enable(&dev));
+	assert(clocks == 1 && !rx.axi_fault && !rx.link_retries && !rx.clocks_off);
+	assert(!adap.lock && regs[GLOBAL_SWENABLE] == (16 | (enabled ? CEC_ENABLE : 0)));
+	assert(regs[CEC_ADDR] == (enabled ? 0x8012 : 0));
+	assert(regs[CEC_CONFIG] == (enabled ? RX_AUTO_DRIVE_ACKNOWLEDGE : 0));
+	assert(regs[CEC_INT_MASK_N] == (enabled ? (CECTX_LINE_ERR | CECTX_NACK | CECRX_EOM | CECTX_DONE) : 0));
+	hdmirx_disable(&dev);
+	active = NULL;
+}
+
+static void concurrent_audio_change(bool enable)
+{
+	struct cec_adapter adap = { .priv = &adapter, .lock = true };
+	struct snps_hdmirx_dev rx = { .cec = &adapter, .regs = regs };
+	active = &rx;
+	adapter = (struct hdmirx_cec){ .adap = &adap, .ops = &hdmirx_cec_ops, .hdmirx = &rx };
+	regs[GLOBAL_SWENABLE] = enable ? 0 : AUDIO_ENABLE;
+	audio_enable = enable;
+	audio_waiting = true;
+	hdmirx_cec_enable(&adap, true);
+	assert(!audio_waiting);
+	assert(hdmirx_cec_read(&adapter, GLOBAL_SWENABLE) == (CEC_ENABLE | (enable ? AUDIO_ENABLE : 0)));
+	active = NULL;
+}
+
+static void avi_preserves_audio_until_reconnect(bool late)
+{
+	struct snps_hdmirx_dev rx = { .regs = regs, .edid_blocks_written = 1 };
+	const u32 audio = PKTDEC_ACR_RCV_IRQ | PKTDEC_AUDIF_RCV_IRQ;
+	bool handled = false;
+
+	active = &rx;
+	regs[PKT_2_INT_STATUS] = PKTDEC_AVIIF_RCV_IRQ | PKTDEC_VSIF_RCV_IRQ | (late ? 0 : audio);
+	regs[PKT_2_INT_MASK_N] = PKTDEC_AVIIF_RCV_IRQ;
+	late_receipts = late ? audio : 0;
+	pkt_2_int_handler(&rx, PKTDEC_AVIIF_RCV_IRQ, &handled);
+	late_receipts = 0;
+	assert(handled && rx.avi_pkt_rcv == 1 && !regs[PKT_2_INT_MASK_N]);
+	assert(regs[PKT_2_INT_STATUS] == (audio | PKTDEC_VSIF_RCV_IRQ));
+	discoveries = 0;
+	hdmirx_plugin(&rx);
+	assert(discoveries == 1);
+	assert(rx.plugged && regs[PKT_2_INT_STATUS] == PKTDEC_VSIF_RCV_IRQ);
+	active = NULL;
+}
+
+int main(void)
+{
+	for (int failure = HANDLER; failure <= ACTION; failure++)
+		probe_and_detach(failure, false);
+	probe_and_detach(CEC, true);
+	probe_and_detach(OK, false);
+	probe_and_detach(OK, true);
+	reset_with_same_edid(true);
+	reset_with_same_edid(false);
+	concurrent_audio_change(true);
+	concurrent_audio_change(false);
+	avi_preserves_audio_until_reconnect(false);
+	avi_preserves_audio_until_reconnect(true);
+	puts("PASS: probe faults, late video close, CEC reset, shared audio and packet registers");
+}

@@ -1,0 +1,426 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 18:12:00 +0000
+Subject: [PATCH 76/82] media: synopsys: hdmirx: validate the capture layout at stream start
+
+Require the queued format to match the hardware and reject
+a link change during setup. Use the measured frame height
+when choosing a default color matrix.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0076-hdmirx-start-format.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 0e3a438..62cc665 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -219,6 +219,7 @@ struct snps_hdmirx_dev {
+ 	 */
+ 	raw_spinlock_t rst_lock; /* to lock register access */
+ 	u32 link_generation;
++	bool link_ready;
+ 	u16 dma_htotal;
+ 	bool have_avi;
+ 	u8 dma_vic;
+@@ -265,6 +266,7 @@ static void hdmirx_reset_dma(struct snps_hdmirx_dev *hdmirx_dev)
+ 	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
+ 
+ 	hdmirx_dev->link_generation++;
++	hdmirx_dev->link_ready = false;
+ 	hdmirx_dev->have_avi = false;
+ 	hdmirx_dev->dma_vic = 0;
+ 	hdmirx_dev->stable_frames = 0;
+@@ -1205,6 +1207,16 @@ static void hdmirx_get_colordepth(struct snps_hdmirx_dev *hdmirx_dev)
+ 		 __func__, hdmirx_dev->color_depth, color_depth_reg);
+ }
+ 
++static const struct {
++	u32 fourcc;
++	enum ddr_store_fmt store;
++} hdmirx_layouts[] = {
++	[HDMIRX_RGB888] = { V4L2_PIX_FMT_BGR24, STORE_RGB888 },
++	[HDMIRX_YUV422] = { V4L2_PIX_FMT_NV16, STORE_YUV422_8BIT },
++	[HDMIRX_YUV444] = { V4L2_PIX_FMT_NV24, STORE_YUV444_8BIT },
++	[HDMIRX_YUV420] = { V4L2_PIX_FMT_NV12, STORE_YUV420_8BIT },
++};
++
+ static void hdmirx_get_pix_fmt(struct snps_hdmirx_dev *hdmirx_dev)
+ {
+ 	struct v4l2_device *v4l2_dev = &hdmirx_dev->v4l2_dev;
+@@ -1213,27 +1225,13 @@ static void hdmirx_get_pix_fmt(struct snps_hdmirx_dev *hdmirx_dev)
+ 	val = hdmirx_readl(hdmirx_dev, DMA_STATUS11);
+ 	hdmirx_dev->pix_fmt = val & HDMIRX_FORMAT_MASK;
+ 
+-	switch (hdmirx_dev->pix_fmt) {
+-	case HDMIRX_RGB888:
+-		hdmirx_dev->cur_fmt_fourcc = V4L2_PIX_FMT_BGR24;
+-		break;
+-	case HDMIRX_YUV422:
+-		hdmirx_dev->cur_fmt_fourcc = V4L2_PIX_FMT_NV16;
+-		break;
+-	case HDMIRX_YUV444:
+-		hdmirx_dev->cur_fmt_fourcc = V4L2_PIX_FMT_NV24;
+-		break;
+-	case HDMIRX_YUV420:
+-		hdmirx_dev->cur_fmt_fourcc = V4L2_PIX_FMT_NV12;
+-		break;
+-	default:
++	if (hdmirx_dev->pix_fmt >= ARRAY_SIZE(hdmirx_layouts)) {
+ 		v4l2_err(v4l2_dev,
+ 			 "%s: err pix_fmt: %d, set RGB888 as default\n",
+ 			 __func__, hdmirx_dev->pix_fmt);
+ 		hdmirx_dev->pix_fmt = HDMIRX_RGB888;
+-		hdmirx_dev->cur_fmt_fourcc = V4L2_PIX_FMT_BGR24;
+-		break;
+ 	}
++	hdmirx_dev->cur_fmt_fourcc = hdmirx_layouts[hdmirx_dev->pix_fmt].fourcc;
+ 
+ 	v4l2_dbg(1, debug, v4l2_dev, "%s: pix_fmt: %s\n", __func__,
+ 		 pix_fmt_str[hdmirx_dev->pix_fmt]);
+@@ -1450,11 +1448,17 @@ static void hdmirx_set_colorimetry(struct snps_hdmirx_dev *hdmirx_dev,
+ 		v4l2_event_queue(&stream->vdev, &ev_src_chg);
+ }
+ 
++static u32 hdmirx_frame_height(u32 size, u32 status)
++{
++	return (size & 0xffff) * ((FIELD_GET(HDMIRX_TYPE_MASK, status) & 1) ? 2 : 1);
++}
++
+ static void hdmirx_get_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev)
+ {
+ 	struct v4l2_device *v4l2_dev = &hdmirx_dev->v4l2_dev;
+ 	union hdmi_infoframe frame = {};
+ 	u8 aviif[3 + 7 * 4];
++	u32 height;
+ 	bool is_rgb;
+ 	int err;
+ 
+@@ -1483,13 +1487,15 @@ static void hdmirx_get_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev)
+ 	 */
+ 	is_rgb = frame.avi.colorspace == HDMI_COLORSPACE_RGB;
+ 
++	/* S_DV_TIMINGS still describes the previous source at first lock. */
++	height = hdmirx_frame_height(hdmirx_readl(hdmirx_dev, DMA_STATUS2),
++				     hdmirx_readl(hdmirx_dev, DMA_STATUS11));
+ 	hdmirx_set_colorimetry(hdmirx_dev,
+ 			       hdmirx_avi_colorimetry(frame.avi.colorimetry,
+ 						      frame.avi.extended_colorimetry,
+ 						      frame.avi.quantization_range,
+ 						      frame.avi.ycc_quantization_range,
+-						      is_rgb,
+-						      hdmirx_dev->timings.bt.height));
++						      is_rgb, height));
+ }
+ 
+ static ssize_t
+@@ -1537,23 +1543,7 @@ static void hdmirx_set_ddr_store_fmt(struct snps_hdmirx_dev *hdmirx_dev)
+ 	enum ddr_store_fmt store_fmt;
+ 	u32 dma_cfg1;
+ 
+-	switch (hdmirx_dev->pix_fmt) {
+-	case HDMIRX_RGB888:
+-		store_fmt = STORE_RGB888;
+-		break;
+-	case HDMIRX_YUV444:
+-		store_fmt = STORE_YUV444_8BIT;
+-		break;
+-	case HDMIRX_YUV422:
+-		store_fmt = STORE_YUV422_8BIT;
+-		break;
+-	case HDMIRX_YUV420:
+-		store_fmt = STORE_YUV420_8BIT;
+-		break;
+-	default:
+-		store_fmt = STORE_RGB888;
+-		break;
+-	}
++	store_fmt = hdmirx_layouts[hdmirx_dev->pix_fmt].store;
+ 
+ 	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG1,
+ 			   DDR_STORE_FORMAT_MASK, DDR_STORE_FORMAT(store_fmt));
+@@ -1629,13 +1619,8 @@ static void hdmirx_set_fmt(struct hdmirx_stream *stream,
+ 	unsigned int i;
+ 
+ 	memset(&pixm->plane_fmt[0], 0, sizeof(struct v4l2_plane_pix_format));
+-	finfo = v4l2_format_info(pixm->pixelformat);
+-	if (!finfo) {
+-		finfo = v4l2_format_info(V4L2_PIX_FMT_BGR24);
+-		v4l2_dbg(1, debug, v4l2_dev,
+-			 "%s: set_fmt:%#x not supported, use def_fmt:%x\n",
+-			 __func__, pixm->pixelformat, finfo->format);
+-	}
++	/* The receiver has no conversion stage between input and DDR. */
++	finfo = v4l2_format_info(hdmirx_dev->cur_fmt_fourcc);
+ 
+ 	if (!bt->width || !bt->height)
+ 		v4l2_dbg(1, debug, v4l2_dev, "%s: invalid resolution:%#xx%#x\n",
+@@ -1742,6 +1727,7 @@ static int hdmirx_s_fmt_vid_cap_mplane(struct file *file,
+ 		return -EBUSY;
+ 	}
+ 
++	guard(mutex)(&hdmirx_dev->work_lock);
+ 	hdmirx_set_fmt(stream, &f->fmt.pix_mp, false);
+ 
+ 	return 0;
+@@ -1754,7 +1740,7 @@ static int hdmirx_g_fmt_vid_cap_mplane(struct file *file, void *fh,
+ 	struct snps_hdmirx_dev *hdmirx_dev = stream->hdmirx_dev;
+ 	struct v4l2_pix_format_mplane pixm = {};
+ 
+-	pixm.pixelformat = hdmirx_dev->cur_fmt_fourcc;
++	guard(mutex)(&hdmirx_dev->work_lock);
+ 	hdmirx_set_fmt(stream, &pixm, true);
+ 	f->fmt.pix_mp = pixm;
+ 
+@@ -1812,6 +1798,7 @@ static int hdmirx_s_dv_timings(struct file *file, void *priv,
+ 	if (vb2_is_busy(&stream->buf_queue))
+ 		return -EBUSY;
+ 
++	guard(mutex)(&hdmirx_dev->work_lock);
+ 	hdmirx_dev->timings = *timings;
+ 	/* Update the internal format */
+ 	hdmirx_set_fmt(stream, &stream->pixm, false);
+@@ -1873,6 +1860,16 @@ static int hdmirx_queue_setup(struct vb2_queue *queue,
+ 	return 0;
+ }
+ 
++static int hdmirx_buf_prepare(struct vb2_buffer *vb)
++{
++	struct hdmirx_stream *stream = vb2_get_drv_priv(vb->vb2_queue);
++	u32 size = stream->pixm.plane_fmt[0].sizeimage;
++
++	if (vb->num_planes != 1 || !size || vb2_plane_size(vb, 0) < size)
++		return -EINVAL;
++	return 0;
++}
++
+ /*
+  * The vb2_buffer are stored in hdmirx_buffer, in order to unify
+  * mplane buffer and none-mplane buffer.
+@@ -2130,21 +2127,95 @@ static void hdmirx_dma_set_vic(struct snps_hdmirx_dev *rx,
+ 	rx->stable_frames = 0;
+ }
+ 
++static bool hdmirx_layout_valid(struct hdmirx_stream *stream)
++{
++	const struct v4l2_pix_format_mplane *pix = &stream->pixm;
++	struct v4l2_pix_format_mplane expected = {};
++
++	hdmirx_set_fmt(stream, &expected, true);
++	return stream->out_finfo && stream->out_finfo->format == expected.pixelformat &&
++	       pix->pixelformat == expected.pixelformat && pix->num_planes == 1 &&
++	       pix->width && pix->width == expected.width &&
++	       pix->height && pix->height == expected.height && pix->field == expected.field &&
++	       pix->plane_fmt[0].bytesperline == expected.plane_fmt[0].bytesperline &&
++	       pix->plane_fmt[0].sizeimage == expected.plane_fmt[0].sizeimage;
++}
++
++static bool hdmirx_dma_layout_matches(struct snps_hdmirx_dev *rx)
++{
++	const struct v4l2_pix_format_mplane *pix = &rx->stream.pixm;
++	u32 status, fmt, size, height, store;
++	bool interlaced;
++
++	lockdep_assert_held(&rx->rst_lock);
++	status = readl(rx->regs + DMA_STATUS11);
++	fmt = status & HDMIRX_FORMAT_MASK;
++	interlaced = FIELD_GET(HDMIRX_TYPE_MASK, status) & 1;
++	size = readl(rx->regs + DMA_STATUS2);
++	height = hdmirx_frame_height(size, status);
++	store = FIELD_GET(DDR_STORE_FORMAT_MASK, readl(rx->regs + DMA_CONFIG1));
++
++	return fmt < ARRAY_SIZE(hdmirx_layouts) && fmt == rx->pix_fmt &&
++	       hdmirx_layouts[fmt].fourcc == pix->pixelformat &&
++	       hdmirx_layouts[fmt].store == store &&
++	       (size >> 16) == pix->width && height == pix->height &&
++	       interlaced == (pix->field == V4L2_FIELD_INTERLACED_TB) &&
++	       (readl(rx->regs + MAINUNIT_STATUS) & TMDSVALID_STABLE_ST) &&
++	       (readl(rx->regs + CMU_STATUS) & TMDSQPCLK_LOCKED_ST) &&
++	       (readl(rx->regs + DMA_STATUS10) & HDMIRX_LOCK);
++}
++
++static int hdmirx_dma_commit(struct snps_hdmirx_dev *rx, u32 generation)
++{
++	struct hdmirx_stream *stream = &rx->stream;
++	const struct v4l2_bt_timings *bt = &rx->timings.bt;
++	u32 irqs = LINE_FLAG_INT_EN | HDMIRX_DMA_IDLE_INT | HDMIRX_LOCK_DISABLE_INT |
++		   LAST_FRAME_AXI_UNFINISH_INT_EN | FIFO_OVERFLOW_INT_EN |
++		   FIFO_UNDERFLOW_INT_EN | HDMIRX_AXI_ERROR_INT_EN;
++	u32 val, line = bt->height / (bt->interlaced ? 4 : 2);
++
++	guard(raw_spinlock_irqsave)(&rx->rst_lock);
++	if (!rx->link_ready || generation != rx->link_generation ||
++	    !hdmirx_dma_layout_matches(rx))
++		return -EAGAIN;
++
++	writel(stream->curr_buf->buff_addr[HDMIRX_PLANE_Y], rx->regs + DMA_CONFIG2);
++	writel(stream->curr_buf->buff_addr[HDMIRX_PLANE_CBCR], rx->regs + DMA_CONFIG3);
++	val = readl(rx->regs + DMA_CONFIG7);
++	writel((val & ~LINE_FLAG_NUM_MASK) | LINE_FLAG_NUM(line), rx->regs + DMA_CONFIG7);
++	writel(0xffffffff, rx->regs + DMA_CONFIG5);
++	writel(1, rx->regs + CED_DYN_CONTROL);
++	writel(readl(rx->regs + DMA_CONFIG4) | irqs, rx->regs + DMA_CONFIG4);
++	writel(readl(rx->regs + DMA_CONFIG6) | HDMIRX_DMA_EN, rx->regs + DMA_CONFIG6);
++	return 0;
++}
++
+ static int hdmirx_start_streaming(struct vb2_queue *queue, unsigned int count)
+ {
+ 	struct hdmirx_stream *stream = vb2_get_drv_priv(queue);
+ 	struct snps_hdmirx_dev *hdmirx_dev = stream->hdmirx_dev;
+-	struct v4l2_device *v4l2_dev = &hdmirx_dev->v4l2_dev;
+-	struct v4l2_dv_timings timings = hdmirx_dev->timings;
+-	struct v4l2_bt_timings *bt = &timings.bt;
++	struct hdmirx_buffer *buf;
+ 	unsigned long lock_flags = 0;
+-	int line_flag;
++	u32 generation;
++	int ret;
+ 
+-	mutex_lock(&hdmirx_dev->stream_lock);
++	/* Match plugout lock order. The HDMI IRQ can still invalidate the link. */
++	guard(mutex)(&hdmirx_dev->work_lock);
++	guard(mutex)(&hdmirx_dev->stream_lock);
+ 	if (READ_ONCE(hdmirx_dev->clocks_off)) {
+-		return_all_buffers(stream, VB2_BUF_STATE_QUEUED);
+-		mutex_unlock(&hdmirx_dev->stream_lock);
+-		return -EHOSTDOWN;
++		ret = -EHOSTDOWN;
++		goto release;
++	}
++	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
++		generation = hdmirx_dev->link_generation;
++		if (!hdmirx_dev->link_ready) {
++			ret = -EAGAIN;
++			goto release;
++		}
++	}
++	if (!hdmirx_layout_valid(stream)) {
++		ret = -EINVAL;
++		goto release;
+ 	}
+ 	WRITE_ONCE(stream->sequence, 0);
+ 	stream->frame_error = false;
+@@ -2156,72 +2227,36 @@ static int hdmirx_start_streaming(struct vb2_queue *queue, unsigned int count)
+ 	WRITE_ONCE(stream->stopping, false);
+ 
+ 	spin_lock_irqsave(&stream->vbq_lock, lock_flags);
+-	if (!stream->curr_buf) {
+-		if (!list_empty(&stream->buf_head)) {
+-			stream->curr_buf = list_first_entry(&stream->buf_head,
+-							    struct hdmirx_buffer,
+-							    queue);
+-			list_del(&stream->curr_buf->queue);
+-		} else {
+-			stream->curr_buf = NULL;
++	list_for_each_entry(buf, &stream->buf_head, queue) {
++		ret = hdmirx_buf_prepare(&buf->vb.vb2_buf);
++		if (ret) {
++			spin_unlock_irqrestore(&stream->vbq_lock, lock_flags);
++			goto release;
+ 		}
+ 	}
++	stream->curr_buf = list_first_entry_or_null(&stream->buf_head, struct hdmirx_buffer, queue);
++	if (stream->curr_buf)
++		list_del(&stream->curr_buf->queue);
+ 	spin_unlock_irqrestore(&stream->vbq_lock, lock_flags);
+ 
+-	if (!stream->curr_buf) {
+-		mutex_unlock(&hdmirx_dev->stream_lock);
+-		return -ENOMEM;
+-	}
+-
+-	v4l2_dbg(2, debug, v4l2_dev,
+-		 "%s: start_stream cur_buf y_addr:%#x, uv_addr:%#x\n",
+-		 __func__, stream->curr_buf->buff_addr[HDMIRX_PLANE_Y],
+-		 stream->curr_buf->buff_addr[HDMIRX_PLANE_CBCR]);
+-	hdmirx_writel(hdmirx_dev, DMA_CONFIG2,
+-		      stream->curr_buf->buff_addr[HDMIRX_PLANE_Y]);
+-	hdmirx_writel(hdmirx_dev, DMA_CONFIG3,
+-		      stream->curr_buf->buff_addr[HDMIRX_PLANE_CBCR]);
+-
+-	if (bt->height) {
+-		if (bt->interlaced == V4L2_DV_INTERLACED)
+-			line_flag = bt->height / 4;
+-		else
+-			line_flag = bt->height / 2;
+-		hdmirx_update_bits(hdmirx_dev, DMA_CONFIG7,
+-				   LINE_FLAG_NUM_MASK,
+-				   LINE_FLAG_NUM(line_flag));
+-	} else {
+-		v4l2_err(v4l2_dev, "invalid BT timing height=%d\n", bt->height);
++	if (!count || !stream->curr_buf) {
++		ret = -ENOMEM;
++		goto release;
+ 	}
+ 
+-	hdmirx_writel(hdmirx_dev, DMA_CONFIG5, 0xffffffff);
+-	hdmirx_writel(hdmirx_dev, CED_DYN_CONTROL, 0x1);
+-	hdmirx_dma_set_vic(hdmirx_dev, bt);
+-	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG4,
+-			   LINE_FLAG_INT_EN |
+-			   HDMIRX_DMA_IDLE_INT |
+-			   HDMIRX_LOCK_DISABLE_INT |
+-			   LAST_FRAME_AXI_UNFINISH_INT_EN |
+-			   FIFO_OVERFLOW_INT_EN |
+-			   FIFO_UNDERFLOW_INT_EN |
+-			   HDMIRX_AXI_ERROR_INT_EN,
+-			   LINE_FLAG_INT_EN |
+-			   HDMIRX_DMA_IDLE_INT |
+-			   HDMIRX_LOCK_DISABLE_INT |
+-			   LAST_FRAME_AXI_UNFINISH_INT_EN |
+-			   FIFO_OVERFLOW_INT_EN |
+-			   FIFO_UNDERFLOW_INT_EN |
+-			   HDMIRX_AXI_ERROR_INT_EN);
+-	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG6, HDMIRX_DMA_EN, HDMIRX_DMA_EN);
+-	v4l2_dbg(1, debug, v4l2_dev, "%s: enable dma", __func__);
+-	mutex_unlock(&hdmirx_dev->stream_lock);
+-
+-	return 0;
++	hdmirx_dma_set_vic(hdmirx_dev, &hdmirx_dev->timings.bt);
++	ret = hdmirx_dma_commit(hdmirx_dev, generation);
++	if (!ret)
++		return 0;
++release:
++	return_all_buffers(stream, VB2_BUF_STATE_QUEUED);
++	return ret;
+ }
+ 
+ /* vb2 queue */
+ static const struct vb2_ops hdmirx_vb2_ops = {
+ 	.queue_setup = hdmirx_queue_setup,
++	.buf_prepare = hdmirx_buf_prepare,
+ 	.buf_queue = hdmirx_buf_queue,
+ 	.stop_streaming = hdmirx_stop_streaming,
+ 	.start_streaming = hdmirx_start_streaming,
+@@ -2333,6 +2368,10 @@ static int hdmirx_register_stream_vdev(struct hdmirx_stream *stream)
+ 
+ static void process_signal_change(struct snps_hdmirx_dev *hdmirx_dev)
+ {
++	/* Close admission before the first disable, not just at reset. */
++	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
++		hdmirx_dev->link_ready = false;
++	}
+ 	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG6, HDMIRX_DMA_EN, 0);
+ 	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG4,
+ 			   LINE_FLAG_INT_EN |
+@@ -2865,7 +2904,9 @@ retry:
+ 
+ 	hdmirx_reset_dma(hdmirx_dev);
+ 	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
+-		hdmirx_dev->have_avi = got_avi && generation + 1 == hdmirx_dev->link_generation;
++		/* work_lock keeps STREAMON out until DMA configuration is complete. */
++		hdmirx_dev->link_ready = generation + 1 == hdmirx_dev->link_generation;
++		hdmirx_dev->have_avi = got_avi && hdmirx_dev->link_ready;
+ 	}
+ 	msleep(500);
+ 	hdmirx_format_change(hdmirx_dev);

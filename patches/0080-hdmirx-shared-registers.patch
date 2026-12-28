@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 18:36:00 +0000
+Subject: [PATCH 80/82] media: synopsys: hdmirx: preserve audio state during CEC and AVI updates
+
+Use one locked update for the shared enable register.
+Acknowledge only AVI in its handler so audio receipts survive.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0080-hdmirx-shared-registers.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index e1deb96..b400b06 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -2561,12 +2561,13 @@ static void pkt_2_int_handler(struct snps_hdmirx_dev *hdmirx_dev,
+ 	if (status & PKTDEC_AVIIF_RCV_IRQ) {
+ 		hdmirx_update_bits(hdmirx_dev, PKT_2_INT_MASK_N,
+ 				   PKTDEC_AVIIF_RCV_IRQ, 0);
++		/* Audio and vendor packet receipts are polled independently. */
++		hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR,
++				       PKTDEC_AVIIF_RCV_CLEAR);
+ 		complete(&hdmirx_dev->avi_pkt_rcv);
+ 		v4l2_dbg(2, debug, v4l2_dev, "%s: AVIIF_RCV_IRQ\n", __func__);
+ 		*handled = true;
+ 	}
+-
+-	hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR, 0xffffffff);
+ }
+ 
+ static void scdc_int_handler(struct snps_hdmirx_dev *hdmirx_dev,
+@@ -3100,6 +3101,7 @@ static irqreturn_t hdmirx_5v_det_irq_handler(int irq, void *dev_id)
+ static const struct hdmirx_cec_ops hdmirx_cec_ops = {
+ 	.write = hdmirx_writel,
+ 	.read = hdmirx_readl,
++	.update_bits = hdmirx_update_bits,
+ };
+ 
+ static void devm_hdmirx_of_reserved_mem_device_release(void *dev)
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c
+index 89bde06..4d176ea 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c
+@@ -30,10 +30,8 @@ static u32 hdmirx_cec_read(struct hdmirx_cec *cec, int reg)
+ static void hdmirx_cec_update_bits(struct hdmirx_cec *cec, int reg, u32 mask,
+ 				   u32 data)
+ {
+-	u32 val = hdmirx_cec_read(cec, reg) & ~mask;
+-
+-	val |= (data & mask);
+-	hdmirx_cec_write(cec, reg, val);
++	/* GLOBAL_SWENABLE is shared with audio. Hold rst_lock across both accesses. */
++	cec->ops->update_bits(cec->hdmirx, reg, mask, data);
+ }
+ 
+ static int hdmirx_cec_log_addr(struct cec_adapter *adap, u8 logical_addr)
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.h b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.h
+index 2747a29..3ed52d2 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.h
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.h
+@@ -13,6 +13,8 @@ struct snps_hdmirx_dev;
+ struct hdmirx_cec_ops {
+ 	void (*write)(struct snps_hdmirx_dev *hdmirx_dev, int reg, u32 val);
+ 	u32 (*read)(struct snps_hdmirx_dev *hdmirx_dev, int reg);
++	void (*update_bits)(struct snps_hdmirx_dev *hdmirx_dev, int reg,
++			    u32 mask, u32 data);
+ 	void (*enable)(struct snps_hdmirx_dev *hdmirx);
+ 	void (*disable)(struct snps_hdmirx_dev *hdmirx);
+ };
