@@ -22,8 +22,11 @@ First-party changes, December 28, 2026. Each is a separate source patch.
   the AVI code is zero, to the timing table, measured and applied signal.
   Keep the two-frame wait during startup. Only after 30 clean completions
   remove the extra wait, retaining unlocked-frame rejection. Restore the
-  wait on faults or stop. The clock tolerance is one 4 kHz measurement
-  step. Horizontal totals can round to adjacent multiples of four.
+  wait on faults or stop. The applied and measured clocks must agree
+  within one 4 kHz step. Allow 50 ppm plus that step against the nominal
+  or permitted fractional rate. An independent source measured 593.976 MHz
+  at 4K60, about 40 ppm below nominal. A fixed one-step nominal limit
+  excluded it. Horizontal totals can round to adjacent multiples of four.
   Neither timing nor resolution alone authorizes this path.
 
 `tests/hdmirx-shutdown.sh` exercises work cancellation, requeue and resume

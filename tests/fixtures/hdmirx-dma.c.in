@@ -277,6 +277,33 @@ int main(void) {
 		assert(!rx.dma_vic && regs[DMA_CONFIG9]==0xa5000000);
 	}
 	u8 high[]={96,97,101,102};
+	/* Independent PC source: 50, 60 and 60000/1001 Hz. */
+	const struct { u8 vic; u64 clock; } measured[]={
+		{96,593976000}, {97,593976000}, {97,593384000},
+	};
+	for (unsigned i=0;i<sizeof(measured)/sizeof(measured[0]);i++) {
+		setup(measured[i].vic);
+		rx.timings.bt.pixelclock=measured[i].clock;
+		regs[CMU_TMDSQPCLK_FREQ]=measured[i].clock/4000;
+		start();
+		assert(rx.dma_vic==measured[i].vic);
+		qualify();
+	}
+	setup(97);
+	rx.timings.bt.pixelclock=593976000;
+	regs[CMU_TMDSQPCLK_FREQ]=593980000/4000;
+	start(); qualify();
+	setup(97);
+	rx.timings.bt.pixelclock=593976000;
+	regs[CMU_TMDSQPCLK_FREQ]=593984000/4000;
+	start(); assert(!rx.dma_vic);
+	setup(97);
+	regs[CMU_TMDSQPCLK_FREQ]=593408000/4000;
+	start(); assert(!rx.dma_vic);
+	setup(97);
+	rx.timings.bt.pixelclock=593960000;
+	regs[CMU_TMDSQPCLK_FREQ]=593960000/4000;
+	start(); assert(!rx.dma_vic);
 	for (unsigned i=0;i<sizeof(high);i++) {
 		setup(high[i]); start(); qualify();
 		assert(rx.dma_vic==high[i] && !rx.dma_hdmi_vic);

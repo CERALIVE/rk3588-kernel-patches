@@ -22,7 +22,7 @@ to whoever actually submits it.
 
 ---
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index 1026910..bfc1f91 100644
+index 1026910..bfa1f52 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -51,6 +51,8 @@
@@ -89,7 +89,7 @@ index 1026910..bfc1f91 100644
  static void hdmirx_stop_streaming(struct vb2_queue *queue)
  {
  	struct hdmirx_stream *stream = vb2_get_drv_priv(queue);
-@@ -1911,11 +1938,153 @@ static void hdmirx_stop_streaming(struct vb2_queue *queue)
+@@ -1911,11 +1938,156 @@ static void hdmirx_stop_streaming(struct vb2_queue *queue)
  			 __func__);
  
  	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG6, HDMIRX_DMA_EN, 0);
@@ -105,12 +105,14 @@ index 1026910..bfc1f91 100644
 +static bool hdmirx_clock_matches(const struct v4l2_bt_timings *bt, u64 clock)
 +{
 +	u64 nominal = bt->pixelclock;
++	/* Allow 50 ppm of source skew plus one monitor tick. */
++	u64 tolerance = div_u64(nominal, 20000) + 4000;
 +
-+	if (abs_diff(clock, nominal) <= 4000)
++	if (abs_diff(clock, nominal) <= tolerance)
 +		return true;
 +
 +	return (bt->flags & V4L2_DV_FL_CAN_REDUCE_FPS) &&
-+	       abs_diff(clock, div_u64(nominal * 1000, 1001)) <= 4000;
++	       abs_diff(clock, div_u64(nominal * 1000, 1001)) <= tolerance;
 +}
 +
 +/* A non-integral number of quarter-rate clock ticks can round either way. */
@@ -230,6 +232,7 @@ index 1026910..bfc1f91 100644
 +	rx->dma_hdmi_vic = hdmi_vic;
 +	val = readl(rx->regs + CMU_TMDSQPCLK_FREQ);
 +	if (vic && (!hdmirx_dma_mode_valid(rx, bt, vic, htotal) ||
++		    abs_diff(bt->pixelclock, 4000ULL * val) > 4000 ||
 +		    !hdmirx_clock_matches(&cea.bt, 4000ULL * val)))
 +		vic = 0;
 +
@@ -243,7 +246,7 @@ index 1026910..bfc1f91 100644
  static int hdmirx_start_streaming(struct vb2_queue *queue, unsigned int count)
  {
  	struct hdmirx_stream *stream = vb2_get_drv_priv(queue);
-@@ -1976,6 +2145,7 @@ static int hdmirx_start_streaming(struct vb2_queue *queue, unsigned int count)
+@@ -1976,6 +2148,7 @@ static int hdmirx_start_streaming(struct vb2_queue *queue, unsigned int count)
  
  	hdmirx_writel(hdmirx_dev, DMA_CONFIG5, 0xffffffff);
  	hdmirx_writel(hdmirx_dev, CED_DYN_CONTROL, 0x1);
@@ -251,7 +254,7 @@ index 1026910..bfc1f91 100644
  	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG4,
  			   LINE_FLAG_INT_EN |
  			   HDMIRX_DMA_IDLE_INT |
-@@ -2426,6 +2596,46 @@ LINE_FLAG_OUT:
+@@ -2426,6 +2599,46 @@ LINE_FLAG_OUT:
  	*handled = true;
  }
  
@@ -298,7 +301,7 @@ index 1026910..bfc1f91 100644
  static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
  {
  	struct snps_hdmirx_dev *hdmirx_dev = dev_id;
-@@ -2455,6 +2665,7 @@ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
+@@ -2455,6 +2668,7 @@ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
  		return IRQ_HANDLED;
  	}
  
@@ -306,7 +309,7 @@ index 1026910..bfc1f91 100644
  	if (dma_stat1 & HDMIRX_DMA_IDLE_INT)
  		dma_idle_int_handler(hdmirx_dev, &handled);
  
-@@ -2477,7 +2688,8 @@ static int hdmirx_wait_signal_lock(struct snps_hdmirx_dev *hdmirx_dev)
+@@ -2477,7 +2691,8 @@ static int hdmirx_wait_signal_lock(struct snps_hdmirx_dev *hdmirx_dev)
  	struct v4l2_device *v4l2_dev = &hdmirx_dev->v4l2_dev;
  	u32 mu_status, scdc_status, dma_st10, cmu_st;
  	bool ratio_retry_done = false;
@@ -316,7 +319,7 @@ index 1026910..bfc1f91 100644
  
  retry:
  	for (i = 1; i < WAIT_SIGNAL_LOCK_TIME; i++) {
-@@ -2569,6 +2781,10 @@ retry:
+@@ -2569,6 +2784,10 @@ retry:
  	hdmirx_writel(hdmirx_dev, GLOBAL_SWRESET_REQUEST, DATAPATH_SWRESETREQ);
  
  	reinit_completion(&hdmirx_dev->avi_pkt_rcv);
@@ -327,7 +330,7 @@ index 1026910..bfc1f91 100644
  	hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR, 0xffffffff);
  	hdmirx_update_bits(hdmirx_dev, PKT_2_INT_MASK_N,
  			   PKTDEC_AVIIF_RCV_IRQ, PKTDEC_AVIIF_RCV_IRQ);
-@@ -2576,11 +2792,15 @@ retry:
+@@ -2576,11 +2795,15 @@ retry:
  	if (!wait_for_completion_timeout(&hdmirx_dev->avi_pkt_rcv,
  					 msecs_to_jiffies(300))) {
  		v4l2_err(v4l2_dev, "%s wait avi_pkt_rcv failed\n", __func__);
