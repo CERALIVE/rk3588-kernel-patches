@@ -1,5 +1,72 @@
 # Rebase ledger — CeraLive target `v7.1.7` → `v7.2`
 
+## HDMI receiver lifetime and delivery
+
+First-party changes, December 28, 2026. Each is a separate source patch.
+
+* `0060`: A resolution worker can schedule hotplug recovery and both
+  workers depend on the HDMI interrupt during setup. Disable and drain
+  hotplug first so the resolution worker cannot restart it. Drain mode
+  changes before masking completion interrupts or unregistering CEC.
+  Start with both workers disabled and reopen them on probe and resume
+  after enabling the HDMI and DMA interrupts. Do not hold a worker's
+  mutex while waiting. Normal stream stop is a separate path.
+  Use `system_dfl_wq` for EDID changes as well as cable detection,
+  retries and initial detection. Linux only guarantees non-reentrant
+  execution of the same work item on the same queue. The EDID delay
+  remains one second.
+* `0061`: Reading the header selects a packet snapshot. Hold the raw
+  register lock through the last body read for AVI, audio clock recovery
+  and audio channel information. Keep parsing outside the lock.
+* `0062`: Match a fresh RGB AVI packet, or its HDMI vendor code when
+  the AVI code is zero, to the timing table, measured and applied signal.
+  Keep the two-frame wait during startup. Only after 30 clean completions
+  remove the extra wait, retaining unlocked-frame rejection. Restore the
+  wait on faults or stop. The clock tolerance is one 4 kHz measurement
+  step. Horizontal totals can round to adjacent multiples of four.
+  Neither timing nor resolution alone authorizes this path.
+
+`tests/hdmirx-shutdown.sh` exercises work cancellation, requeue and resume
+with a deterministic scheduler model. `tests/hdmirx-dma.sh` checks packet
+selection, clock and color exclusions, startup and live failures. Both
+compile helpers from the applied tree. This is not hardware qualification.
+In particular, the scope is progressive 8-bit RGB, not deep color or YCbCr.
+Verify suspend, remove during signal changes, high-rate input, audio
+and reconnect on the combined kernel before claiming hardware recovery.
+
+## HDMI live size confirmation
+
+First-party `0059`, December 27, 2026. During a 1080p interruption DMA
+reported 1280×1080 for about one frame. The old width, height and porch
+checks accepted it. During streaming, a valid size different from the
+applied size must now repeat after a frame interval (bounded to 10 to
+50 ms, plus scheduler slack). The query can make two such waits. A return
+to the applied size is immediate. An invalid timing clears the candidate
+and uses the original invalid-timing retry path. Loss of lock during the
+new wait returns `ENOLCK`. Repeated churn returns `ERANGE`.
+
+This affects timing queries only. No size is fabricated, no DMA validation
+is disabled and no missed frame is reconstructed. The steady capture stall
+is a separate open problem. The changed kernel still needs physical checks
+for live queries during a gap, real mode changes, unplug and reconnect.
+
+## HDMI-RX audio recovery on v7.2 (2026-12-27)
+
+First-party `0047` keeps capture intent separate from worker lifetime:
+
+* Device state and stop: the worker owns pending setup while armed. Clear
+  it only after disarming and synchronously draining the worker.
+* Link and worker: a ready link with active capture arms work even on
+  clock refusal. Retry full setup at most once per second, not FIFO
+  steering on a disabled path. Success resumes the normal 200 ms tick.
+* Resume: only successful setup starts tracking directly. Restore CEC and
+  receiver IRQs before returning the audio error so the normal 110 ms
+  hotplug check can rediscover the source. Keep controller errors fatal.
+
+Other `0047` offsets follow those changes. `0048` adjusts worker context
+and offsets only. Both omit obsolete C blob IDs. No imported payload,
+kernel pin, video timing or hardware qualification changed.
+
 ## Type-C port 0 review revision on v7.2 (2026-12-16)
 
 First-party draft `0053` keeps the same controller match and zero-delay

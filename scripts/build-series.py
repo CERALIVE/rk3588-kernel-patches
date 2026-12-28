@@ -118,7 +118,7 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
 # Type-C: default Rp, idle PM and the FUSB302 RX backport with local bookends.
-SERIES_TOTAL = 58
+SERIES_TOTAL = 62
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -1415,6 +1415,68 @@ SERIES += (
             "Defer a busy final drain until enable succeeds instead of flushing",
             "acknowledged traffic. This cannot recover per-frame ACK history.",
             "https://lore.kernel.org/r/sashiko-outbox-237197@kernel.org",
+        ),
+    ),
+    Patch(
+        filename="0059-hdmirx-confirm-live-size.patch",
+        ordinal=59,
+        subject="media: synopsys: hdmirx: confirm live size changes before reporting them",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Sun, 27 Dec 2026 22:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "During a capture interruption the DMA timing registers can briefly",
+            "report a different active width with otherwise plausible blanking.",
+            "Confirm a changed size on a later sample before returning it to",
+            "a live query. Leave idle detection, DMA and IRQ policy alone.",
+        ),
+    ),
+    Patch(
+        filename="0060-hdmirx-drain-link-work.patch",
+        ordinal=60,
+        subject="media: synopsys: hdmirx: drain link work before masking completion IRQs",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 05:36:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Link setup waits for PHY writes and AVI reception. Keep the HDMI",
+            "interrupt available until both workers have stopped. Disable the",
+            "work items so a failed mode change cannot requeue hotplug during",
+            "teardown. Balance first enable and resume before detecting a link.",
+            "",
+            "Queue EDID changes on the same workqueue as other hotplug events",
+            "so the callback cannot run twice concurrently on different pools.",
+        ),
+    ),
+    Patch(
+        filename="0061-hdmirx-packet-snapshots.patch",
+        ordinal=61,
+        subject="media: synopsys: hdmirx: serialize packet header and body reads",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 05:38:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A header read selects the shared packet snapshot. Hold the register",
+            "lock across each AVI, audio information and clock recovery packet",
+            "so readers cannot change the selection under one another.",
+        ),
+    ),
+    Patch(
+        filename="0062-hdmirx-qualified-dma.patch",
+        ordinal=62,
+        subject="media: synopsys: hdmirx: qualify DMA timing on stable RGB input",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 05:39:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A transient DMA timing error can cost several frames on a stable",
+            "input. Check the received video code against measured and applied",
+            "timings. Only shorten the additional wait after clean completions",
+            "and restore it on faults. Keep unlocked-frame rejection enabled.",
         ),
     ),
 )

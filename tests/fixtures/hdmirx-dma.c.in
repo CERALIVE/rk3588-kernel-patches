@@ -1,0 +1,300 @@
+/* Exercise applied helpers with modeled registers, locks and Linux APIs. */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uint8_t u8;
+typedef uint32_t u32;
+typedef uint64_t u64;
+#define BIT(n) (1U << (n))
+#define GENMASK(h,l) ((~0U >> (31-(h))) & (~0U << (l)))
+#define FIELD_GET(m,x) (((x)&(m)) >> __builtin_ctz(m))
+#define LOCK_FRAME_NUM(x) (x)
+#define HDMIRX_RGB888 0
+#define HDMI_COLORSPACE_RGB 0
+#define V4L2_DV_FL_CAN_REDUCE_FPS 2
+#define V4L2_DV_FL_HAS_CEA861_VIC 128
+#define V4L2_DV_FL_HAS_HDMI_VIC 256
+#define HDMI_INFOFRAME_TYPE_VENDOR 0x81
+#define HDMI_INFOFRAME_TYPE_AVI 0x82
+#define swab32 __builtin_bswap32
+#define hdmirx_audio_closest_fs(n) (n)
+#define V4L2_DV_BT_FRAME_WIDTH(t) ((t)->total)
+#define V4L2_DV_BT_FRAME_HEIGHT(t) ((t)->lines)
+#define round_down(x,d) ((x)&~((d)-1))
+#define round_up(x,d) (((x)+(d)-1)&~((d)-1))
+#define div_u64(n,d) ((n)/(d))
+#define abs_diff(x,y) ((x)>(y)?(x)-(y):(y)-(x))
+#include "registers.inc"
+struct v4l2_bt_timings { u32 width,height,total,lines; u64 pixelclock; u32 flags,interlaced; u8 hdmi_vic,cea861_vic; };
+struct v4l2_dv_timings { struct v4l2_bt_timings bt; };
+static const struct v4l2_dv_timings v4l2_dv_timings_presets[] = {
+	{.bt={3840,2160,4400,2250,297000000,386,0,1,95}},
+	{.bt={3840,2160,5280,2250,297000000,384,0,2,94}},
+	{.bt={3840,2160,5500,2250,297000000,386,0,3,93}},
+	{.bt={4096,2160,5500,2250,297000000,386,0,4,98}},
+	{.bt={0}}
+};
+union hdmi_infoframe {
+	struct { u8 video_code, colorspace, pixel_repeat; } avi;
+	struct { struct {u8 vic;} hdmi; } vendor;
+};
+struct snps_hdmirx_dev {
+	u32 *regs, link_generation, dma_htotal;
+	int rst_lock;
+	bool have_avi;
+	u8 dma_vic, dma_hdmi_vic, stable_frames;
+	struct v4l2_dv_timings timings;
+	struct { u32 line_flag_int_cnt; } stream;
+};
+static struct snps_hdmirx_dev rx;
+static u32 regs[0x5100];
+static bool invalid, reset;
+static union hdmi_infoframe packet;
+static void leave(int **p) { assert(**p); **p=0; }
+static int snapshot=-1;
+static int *enter(int *p) { assert(!*p); *p=1; snapshot=-1; return p; }
+#define guard(type) int *held __attribute__((cleanup(leave))) = enter
+#define scoped_guard(type,p) for (int *held=enter(p); held; leave(&held),held=NULL)
+#define lockdep_assert_held(p) assert(*(p))
+static u32 readl(u32 *p) {
+	int reg=p-regs;
+	assert(rx.rst_lock);
+	if (reg>=0x1100 && reg<0x1500) {
+		if (!(reg&31)) snapshot=reg;
+		else assert((reg&~31)==snapshot);
+	}
+	return *p;
+}
+static inline u32 hdmirx_readl(struct snps_hdmirx_dev *r,u32 offset) {
+	assert(!r->rst_lock && offset==CMU_TMDSQPCLK_FREQ);
+	return r->regs[offset];
+}
+static void writel(u32 val,u32 *p) {
+	assert(rx.rst_lock);
+	if (p == regs+DMA_CONFIG7) assert(!((*p^val)&~LOCK_FRAME_NUM_MASK));
+	else assert(p==regs+DMA_CONFIG9 && !((*p^val)&~VIC_VAL_MASK));
+	*p=val;
+}
+static bool v4l2_find_dv_timings_cea861_vic(struct v4l2_dv_timings *t, u8 vic) {
+	switch (vic) {
+	case 4: t->bt=(struct v4l2_bt_timings){1280,720,1650,750,74250000,2,0,0,4}; break;
+	case 16: t->bt=(struct v4l2_bt_timings){1920,1080,2200,1125,148500000,2,0,0,16}; break;
+	case 31: t->bt=(struct v4l2_bt_timings){1920,1080,2640,1125,148500000,0,0,0,31}; break;
+	case 95: *t=v4l2_dv_timings_presets[0]; break;
+	case 94: *t=v4l2_dv_timings_presets[1]; break;
+	case 93: *t=v4l2_dv_timings_presets[2]; break;
+	case 98: *t=v4l2_dv_timings_presets[3]; break;
+	case 96: case 97: case 101: case 102: {
+		bool sixty=vic==97 || vic==102;
+		t->bt=(struct v4l2_bt_timings){vic<100?3840:4096,2160,sixty?4400:5280,2250,
+			594000000,sixty?130:128,0,0,vic};
+		break;
+	}
+	default: return false;
+	}
+	return true;
+}
+static int hdmi_infoframe_unpack(union hdmi_infoframe *f,u8 *p,unsigned n) {
+	if (n==9) {
+		u8 sum=0;
+		for (unsigned j=0;j<n;j++) sum+=p[j];
+		if (sum || p[0]!=0x81 || p[1]!=1 || p[2]!=5 || p[4]!=3 || p[5]!=12 || p[6]) return -1;
+		f->vendor.hdmi.vic=p[8];
+		return 0;
+	}
+	assert(n==31);
+	assert(p[0]==0x82 && p[1]==2 && p[2]==13);
+	assert(!rx.rst_lock);
+	if (reset) rx.link_generation++;
+	*f=packet;
+	return invalid;
+}
+#include "helpers.inc"
+static void setup(u8 vic) {
+	memset(regs,0,sizeof(regs));
+	rx=(struct snps_hdmirx_dev){.regs=regs,.have_avi=true};
+	invalid=reset=false;
+	packet=(union hdmi_infoframe){.avi.video_code=vic};
+	assert(v4l2_find_dv_timings_cea861_vic(&rx.timings,vic));
+	struct v4l2_bt_timings *b=&rx.timings.bt;
+	regs[DMA_CONFIG1]=ABANDON_EN;
+	regs[DMA_CONFIG7]=(b->height/2<<16)|2;
+	regs[DMA_CONFIG9]=0xa5000000;
+	regs[DMA_STATUS2]=(b->width<<16)|b->height;
+	regs[DMA_STATUS3]=(b->total<<16)|b->lines;
+	regs[CMU_TMDSQPCLK_FREQ]=b->pixelclock/4000;
+	regs[DEFRAMER_STATUS]=16;
+	regs[PKTDEC_AVIIF_PB7_4]=vic;
+	regs[PKTDEC_AVIIF_PH2_1]=0x0d02;
+	regs[DMA_STATUS11]=32;
+	regs[DMA_STATUS10]=HDMIRX_LOCK;
+	regs[CMU_STATUS]=TMDSQPCLK_LOCKED_ST;
+	regs[MAINUNIT_STATUS]=TMDSVALID_STABLE_ST;
+}
+static void start(void) {
+	hdmirx_dma_set_vic(&rx,&rx.timings.bt);
+	regs[DMA_CONFIG6]=HDMIRX_DMA_EN;
+}
+static void vendor(u8 code) {
+	packet.avi.video_code=0;
+	regs[PKTDEC_AVIIF_PB7_4]=0;
+	regs[PKT_2_INT_STATUS]=PKTDEC_VSIF_RCV_IRQ;
+	regs[PKTDEC_VSIF_PH2_1]=0x0501;
+	regs[PKTDEC_VSIF_PB3_0]=0x000c0300 | (u8)-(0x81+1+5+3+12+32+code);
+	regs[PKTDEC_VSIF_PB7_4]=0x20|(code<<8);
+}
+static void qualify(void) {
+	hdmirx_dma_qualify(&rx,FIFO_OVERFLOW_INT_EN);
+	assert(rx.dma_vic);
+	rx.stream.line_flag_int_cnt=7;
+	for (int i=0;i<30;i++) {
+		assert((regs[DMA_CONFIG7]&4095)==2);
+		hdmirx_dma_qualify(&rx,BIT(8));
+		assert(rx.stable_frames==i);
+		hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
+	}
+	assert(!(regs[DMA_CONFIG7]&4095) && rx.stable_frames==30);
+}
+int main(void) {
+	setup(16);
+	u8 raw[31];
+	hdmirx_read_avi_infoframe(&rx,raw);
+	assert(raw[7]==16 && !rx.rst_lock);
+#ifdef HAS_AUDIO
+	regs[PKTDEC_ACR_PB3_0]=swab32(148500U);
+	regs[PKTDEC_ACR_PB7_4]=swab32(6144U<<8);
+	assert(hdmirx_audio_fs(&rx)==48000 && !rx.rst_lock);
+	regs[PKTDEC_ACR_PB3_0]=0;
+	assert(hdmirx_audio_fs(&rx)==0 && !rx.rst_lock);
+#endif
+	u8 modes[]={4,16,31,95};
+	for (unsigned i=0;i<sizeof(modes);i++) {
+		setup(modes[i]);
+		if (!i) {rx.timings.bt.total=1648; regs[DMA_STATUS3]=(1652U<<16)|750;}
+		start();
+		assert(regs[DMA_CONFIG9]==(0xa5000000U|modes[i]));
+		qualify();
+		for (int j=0;j<132600;j++) {
+			if (!i) regs[DMA_STATUS3]=((j%2?1648U:1652U)<<16)|750;
+			hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
+		}
+		assert(rx.dma_vic==modes[i] && !(regs[DMA_CONFIG7]&4095));
+		scoped_guard(spinlock_irqsave,&rx.rst_lock) {hdmirx_dma_restore_lock(&rx);}
+		assert(!rx.dma_vic && (regs[DMA_CONFIG7]&4095)==2);
+	}
+	setup(16);
+	rx.timings.bt.pixelclock=148352000;
+	regs[CMU_TMDSQPCLK_FREQ]=37088;
+	start(); qualify();
+	for (int i=0;i<16;i++) {
+		setup(16);
+		switch (i) {
+		case 0: invalid=true; break;
+		case 1: reset=true; break;
+		case 2: rx.have_avi=false; break;
+		case 3: regs[DEFRAMER_STATUS]=0; break;
+		case 4: packet.avi.video_code=0; break;
+		case 5: packet.avi.colorspace=1; break;
+		case 6: packet.avi.pixel_repeat=1; break;
+		case 7: regs[DMA_STATUS11]=40; break;
+		case 8: rx.timings.bt.interlaced=1; break;
+		case 9: regs[DMA_STATUS3]+=65536; break;
+		case 10: regs[CMU_TMDSQPCLK_FREQ]+=2; break;
+		case 11: packet.avi.video_code=31; regs[PKTDEC_AVIIF_PB7_4]=31; break;
+		case 12: regs[PKTDEC_AVIIF_PB7_4]=144; break;
+		case 13: regs[DMA_STATUS2]++; break;
+		case 14: regs[DMA_STATUS10]=0; break;
+		case 15: regs[DMA_CONFIG6]=HDMIRX_DMA_EN; break;
+		}
+		start();
+		assert(!rx.dma_vic && regs[DMA_CONFIG9]==0xa5000000);
+	}
+	for (int i=0;i<12;i++) {
+		setup(16); start(); qualify();
+		if (i==7) regs[DMA_STATUS2]=0;
+		if (i==8) regs[MAINUNIT_STATUS]=0;
+		if (i==9) regs[DMA_CONFIG9]=0;
+		if (i==10) regs[CMU_STATUS]=0;
+		if (i==11) regs[PKTDEC_AVIIF_PB7_4]=4;
+		hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT | (i<7?BIT(i):0));
+		assert(!rx.dma_vic && (regs[DMA_CONFIG7]&4095)==2);
+		for (int j=0;j<60;j++) hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
+		assert(!rx.stable_frames && (regs[DMA_CONFIG7]&4095)==2);
+	}
+	setup(31);
+	rx.timings.bt.pixelclock=148352000;
+	regs[CMU_TMDSQPCLK_FREQ]=37088;
+	start();
+	assert(!rx.dma_vic);
+	setup(16);
+	start();
+	hdmirx_dma_qualify(&rx,FIFO_OVERFLOW_INT_EN | BIT(6));
+	assert(!rx.dma_vic);
+	setup(16);
+	start();
+	rx.stream.line_flag_int_cnt=FILTER_FRAME_CNT;
+	hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
+	assert(rx.dma_vic && !rx.stable_frames);
+	rx.stream.line_flag_int_cnt++;
+	hdmirx_dma_qualify(&rx,FIFO_OVERFLOW_INT_EN);
+	assert(!rx.dma_vic);
+	for (int i=0;i<6;i++) {
+		setup(16); start(); qualify();
+		if (i==0) regs[DMA_CONFIG1]=0;
+		if (i==1) regs[DMA_CONFIG6]=0;
+		if (i==2) regs[DEFRAMER_STATUS]=0;
+		if (i==3) regs[DMA_STATUS11]=40;
+		if (i==4) regs[DMA_STATUS3]++;
+		if (i==5) regs[DMA_STATUS10]=0;
+		hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
+		assert(!rx.dma_vic && (regs[DMA_CONFIG7]&4095)==2);
+	}
+	for (u8 i=1;i<=4;i++) {
+		u8 cea=v4l2_dv_timings_presets[i-1].bt.cea861_vic;
+		setup(cea); vendor(i); start(); qualify();
+		assert(rx.dma_hdmi_vic==i && rx.dma_vic==cea && (regs[DMA_CONFIG9]&127)==cea);
+		vendor(i==1?2:1);
+		hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
+		assert(!rx.dma_vic && (regs[DMA_CONFIG7]&4095)==2);
+	}
+	for (int i=0;i<10;i++) {
+		setup(95); vendor(1);
+		switch (i) {
+		case 0: regs[PKT_2_INT_STATUS]=0; break;
+		case 1: regs[PKTDEC_VSIF_PB3_0]^=1; break;
+		case 2: regs[PKTDEC_VSIF_PH2_1]=0x0401; break;
+		case 3: vendor(2); break;
+		case 4: vendor(5); break;
+		case 5: regs[PKTDEC_VSIF_PB7_4]=0x140; break;
+		case 6: regs[PKTDEC_AVIIF_PB7_4]=16; break;
+		case 7: reset=true; break;
+		case 8: invalid=true; break;
+		case 9: regs[PKTDEC_VSIF_PB3_0]+=255; break;
+		}
+		start();
+		assert(!rx.dma_vic && regs[DMA_CONFIG9]==0xa5000000);
+	}
+	u8 high[]={96,97,101,102};
+	for (unsigned i=0;i<sizeof(high);i++) {
+		setup(high[i]); start(); qualify();
+		assert(rx.dma_vic==high[i] && !rx.dma_hdmi_vic);
+		regs[DMA_STATUS11]|=3;
+		hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
+		assert(!rx.dma_vic && (regs[DMA_CONFIG7]&4095)==2);
+		setup(high[i]);
+		rx.timings.bt.pixelclock=593408000;
+		regs[CMU_TMDSQPCLK_FREQ]=148352;
+		start();
+		if (high[i]==97 || high[i]==102) qualify();
+		else assert(!rx.dma_vic);
+		for (int k=1;k<=3;k++) {
+			setup(high[i]); packet.avi.colorspace=k; start(); assert(!rx.dma_vic);
+			setup(high[i]); regs[DMA_STATUS11]|=k; start(); assert(!rx.dma_vic);
+			setup(high[i]); regs[DMA_STATUS11]=(4+k)<<3; start(); assert(!rx.dma_vic);
+		}
+		setup(high[i]); regs[CMU_TMDSQPCLK_FREQ]/=2; start(); assert(!rx.dma_vic);
+	}
+	puts("PASS: eight AVI modes, fractional rates, 16 exclusions, startup faults, 18 live faults, four HDMI VICs, ten vendor exclusions, live changes and HDMI 2.0 color/clock exclusions");
+}

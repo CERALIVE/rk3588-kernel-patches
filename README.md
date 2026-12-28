@@ -14,7 +14,7 @@ are preserved in the [agent contract index](docs/agents/README.md).
 | **Target kernel** | `v7.2` (`8d3ae59288f1e7d58d76558a6ee96d533bc5019f`) |
 | **Why that kernel** | Armbian rk3588 `bleedingedge` → `KERNEL_MAJOR_MINOR=7.2` — derived in [`docs/PREFLIGHT.md`](docs/PREFLIGHT.md). Armbian itself still points that branch at `tag:v7.2-rc7`; we pin the **final** release deliberately. |
 | **Boards** | Radxa Rock 5B+, Orange Pi 5+ (both `BOARDFAMILY=rockchip-rk3588`) |
-| **Status** | **39 active members across 58 slots**, gated by `scripts/apply.sh` on `v7.2`. Nine byte-verified members carry `rk3588-media-island v2026.9.5`, which closes an RGA job-lifecycle race that could corrupt memory under sustained composition load. Rock 5B+ `edge-test` qualification passed on 2026-09-19 (8 clean + 8 engine-restart cycles + a 300 s soak with encoder/decoder/RGA loaded, no kernel fault report) and the board was restored to production. |
+| **Status** | **43 active members across 62 slots**, gated by `scripts/apply.sh` on `v7.2`. Nine byte-verified members carry `rk3588-media-island v2026.9.5`, which closes an RGA job-lifecycle race that could corrupt memory under sustained composition load. Rock 5B+ `edge-test` qualification passed on 2026-09-19 (8 clean + 8 engine-restart cycles + a 300 s soak with encoder/decoder/RGA loaded, no kernel fault report) and the board was restored to production. |
 
 ## What's in the series
 
@@ -44,8 +44,8 @@ of the boot. It is **not** the fix for the RK3588 RGA2 SError: it was tested as
 a candidate for that crash and lost 2 of 2 eligible runs.
 
 Upstream's numbering is preserved verbatim, gap included. First-party,
-backported, and island patches continue the same counter. 39 members are active
-across 58 slots: `0004` was never published, and eighteen retired ordinals stay
+backported, and island patches continue the same counter. 43 members are active
+across 62 slots: `0004` was never published, and eighteen retired ordinals stay
 burned.
 
 | | Patch | Source | What it does |
@@ -88,6 +88,10 @@ burned.
 | `0052` | FUSB302 sink detection | `backports/` | Search at default Rp, then restore requested current after validating Rd. |
 | `0053` | [Type-C port 0](#type-c-port-0) | `ceralive/` | Allow idle suspend so USB3 resume can apply the plug orientation. |
 | `0054` to `0058` | [FUSB302 PD receive](docs/UPSTREAM-STATUS.md#fusb302-screening) | `ceralive/`, `backports/` | Apply together. Drain queued messages in order and validate CRCs. Changes both boards, not just port 0. |
+| `0059` | [HDMI live size confirmation](docs/REBASE-v7.2.md#hdmi-live-size-confirmation) | `ceralive/` | Confirm a changed active size during capture. Does not recover missing frames. |
+| `0060` | [HDMI shutdown](docs/REBASE-v7.2.md#hdmi-receiver-lifetime-and-delivery) | `ceralive/` | Use one hotplug queue and finish link setup before masking completion interrupts. |
+| `0061` | HDMI packet reads | `ceralive/` | Keep a packet header and its body together. |
+| `0062` | HDMI frame delivery | `ceralive/` | Qualify stable progressive RGB888 signals and revert to the original wait on faults. |
 
 Which of these have an upstream counterpart, how far along it is, and what would
 have to be true before a patch can be dropped, is tracked per patch in
@@ -100,7 +104,7 @@ have to be true before a patch can be dropped, is tracked per patch in
 | `0044` | `backports/` | v4 3/4: shared RK3588 HDMI-IN card |
 | `0045` | `backports/` | v4 4/4: Orange Pi enablement |
 | `0046` | `ceralive/` | Clock-error propagation and LPCM rate validation |
-| `0047` | `ceralive/` | Disarm/drain before EDID, cable-pull and removal |
+| `0047` | `ceralive/` | Drain before teardown, retry audio on replug and restore IRQs on resume |
 | `0048` | `ceralive/` | Channel routing, invalid-rate backoff and retained AVI IRQ definition |
 | `0049` | `ceralive/` | Rock family enablement and codec Kconfig closure |
 
@@ -108,6 +112,14 @@ Current audio behavior is characterized off hardware by
 [`tests/test_hdmirx_audio_v4.py`](tests/test_hdmirx_audio_v4.py), which executes
 the extracted v4 helpers and worker with `0046`–`0048` applied:
 
+- If the clock refuses setup on replug, an open capture retries full setup
+  once per second using the recovered rate or the last accepted rate.
+  Audio stays disabled until success. Closing capture, losing the link,
+  suspending or removing the receiver cancels retries. Initial `hw_params`
+  still fails immediately on refusal.
+- Resume reports an audio clock error only after restoring CEC, HDMI, DMA
+  and detect interrupts. The normal hotplug check can then restart audio.
+  Failure to power up the controller still stops resume before IRQ enable.
 - With capture open, a recovered source-rate change among 44.1, 48 and 96 kHz,
   or an Audio InfoFrame channel-count change, sets the reference clock to
   recovered rate × 128, updates channel routing, re-initializes the FIFO

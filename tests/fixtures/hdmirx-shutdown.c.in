@@ -1,0 +1,148 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdint.h>
+
+typedef uint32_t u32;
+struct v4l2_device { int unused; };
+struct delayed_work { bool pending, running; unsigned int disabled; };
+struct snps_hdmirx_dev {
+	int det_irq, dma_irq, hdmi_irq;
+	struct delayed_work delayed_work_hotplug, delayed_work_res_change;
+	struct device *dev;
+	struct v4l2_device v4l2_dev;
+	int phy_rw_lock, cr_write_done, cr_read_done;
+};
+struct device { struct snps_hdmirx_dev *rx; };
+static struct snps_hdmirx_dev rx;
+static unsigned int irqs;
+static int timeouts, writes, completions;
+static bool armed;
+#define dev_get_drvdata(d) ((d)->rx)
+#define system_dfl_wq NULL
+#define msecs_to_jiffies(n) (n)
+#define dev_err(d, ...) do { (void)(d); timeouts++; } while (0)
+#define v4l2_dbg(level, debug, d, ...) ((void)(d))
+#define guard(type) (void)
+#define reinit_completion(p) (*(p) = 0)
+#define complete(p) (*(p) = 1)
+#define process_signal_change(d) assert(false)
+#define hdmirx_clear_interrupt(d, reg, bits) ((void)0)
+#define hdmirx_update_bits(d, reg, mask, val) do { \
+	if ((mask) == PHYCREG_CR_WRITE_DONE) armed = !!(val); \
+} while (0)
+#define hdmirx_writel(d, reg, val) do { \
+	(void)(val); \
+	if ((reg) == PHYCREG_CONTROL) { assert(armed); writes++; } \
+} while (0)
+enum {
+	PHYCREG_CR_WRITE_DONE = 1, PHYCREG_CR_READ_DONE = 2, TMDSVALID_STABLE_CHG = 4,
+	PHYCREG_CONFIG1, PHYCREG_CONFIG2, PHYCREG_CONTROL, MAINUNIT_2_INT_FORCE,
+	PHYCREG_CR_PARA_WRITE_P, SUP_DIG_ANA_CREGS_SUP_ANA_NC,
+	HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_3_REG,
+	HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_4_REG,
+	HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_5_REG,
+	HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_6_REG,
+	HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_7_REG,
+	CDR_SETTING_BOUNDARY_3_DEFAULT, CDR_SETTING_BOUNDARY_4_DEFAULT,
+	CDR_SETTING_BOUNDARY_5_DEFAULT, CDR_SETTING_BOUNDARY_6_DEFAULT,
+	CDR_SETTING_BOUNDARY_7_DEFAULT,
+};
+static void run_writes(struct snps_hdmirx_dev *hdmirx_dev);
+static void mainunit_2_int_handler(struct snps_hdmirx_dev *, int, bool *);
+
+static int wait_for_completion_timeout(int *done, int limit)
+{
+	bool handled = false;
+
+	assert(done == &rx.cr_write_done && !*done && limit == 20);
+	if (armed && (irqs & rx.hdmi_irq)) {
+		mainunit_2_int_handler(&rx, PHYCREG_CR_WRITE_DONE, &handled);
+		assert(handled && !armed && *done);
+		completions++;
+	}
+	return *done;
+}
+
+static void queue_delayed_work(void *queue, struct delayed_work *work, int delay)
+{
+	(void)queue;
+	(void)delay;
+	if (!work->disabled)
+		work->pending = true;
+}
+
+static void cancel_delayed_work_sync(struct delayed_work *work)
+{
+	work->pending = false;
+	if (work->running) {
+		run_writes(&rx);
+		if (work == &rx.delayed_work_res_change)
+			queue_delayed_work(NULL, &rx.delayed_work_hotplug, 200);
+		work->running = false;
+	}
+}
+
+static inline void disable_delayed_work_sync(struct delayed_work *work)
+{
+	work->disabled++;
+	cancel_delayed_work_sync(work);
+}
+
+static inline void enable_delayed_work(struct delayed_work *work)
+{
+	assert(work->disabled == 1);
+	work->disabled--;
+}
+
+static void disable_irq(int irq)
+{
+	assert(irqs & irq);
+	irqs &= ~irq;
+}
+
+static void enable_irq(int irq)
+{
+	assert(!(irqs & irq));
+	irqs |= irq;
+}
+
+/* LINK_FUNCTIONS */
+
+int main(void)
+{
+	struct device dev = { &rx };
+	struct delayed_work *hot = &rx.delayed_work_hotplug;
+	struct delayed_work *res = &rx.delayed_work_res_change;
+
+	rx.det_irq = 1;
+	rx.dma_irq = 2;
+	rx.hdmi_irq = 4;
+	irqs = 7;
+	for (int i = 0; i < 16; i++) {
+		int mask = i ^ 8;
+		hot->pending = mask & 1;
+		res->pending = mask & 2;
+		hot->running = mask & 4;
+		res->running = mask & 8;
+		writes = completions = 0;
+		hdmirx_disable_irq(&dev);
+		if (timeouts || hot->pending || res->pending) {
+			fprintf(stderr, "lost completions=%d pending hotplug=%d mode=%d\n",
+				timeouts, hot->pending, res->pending);
+			return 1;
+		}
+		assert(!irqs && !hot->running && !res->running);
+		assert(writes == 15 * (!!(mask & 4) + !!(mask & 8)));
+		assert(completions == writes);
+		queue_delayed_work(NULL, hot, 0);
+		queue_delayed_work(NULL, res, 0);
+		assert(!hot->pending && !res->pending);
+		hdmirx_enable_irq(&dev);
+		assert(irqs == 7 && hot->pending && !res->pending);
+		queue_delayed_work(NULL, res, 0);
+		assert(res->pending);
+	}
+	puts("PASS: 16 link-work combinations, retry fencing and resume");
+}

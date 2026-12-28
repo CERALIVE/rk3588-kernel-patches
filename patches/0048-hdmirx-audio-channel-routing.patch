@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Sat, 5 Sep 2026 14:00:00 +0000
-Subject: [PATCH 48/58] media: synopsys: hdmirx: preserve multichannel routing and rate validity
+Subject: [PATCH 48/62] media: synopsys: hdmirx: preserve multichannel routing and rate validity
 
 Carry 0005 speaker override and channel changes; back off on invalid ACR.
 Reconciliation evidence: docs/UPSTREAM-STATUS.md.
@@ -21,7 +21,6 @@ to whoever actually submits it.
 
 ---
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index df89e4614..5f7a7d4f1 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -154,6 +154,7 @@ struct snps_hdmirx_dev {
@@ -32,7 +31,7 @@ index df89e4614..5f7a7d4f1 100644
  	int audio_pre_state;
  	bool audio_streaming;
  	bool audio_running;
-@@ -3147,6 +3148,22 @@ static int hdmirx_audio_set_fs(struct snps_hdmirx_dev *hdmirx_dev, u32 fs)
+@@ -3148,6 +3149,22 @@ static int hdmirx_audio_set_fs(struct snps_hdmirx_dev *hdmirx_dev, u32 fs)
  	return 0;
  }
  
@@ -55,7 +54,7 @@ index df89e4614..5f7a7d4f1 100644
  static int hdmirx_audio_clk_adjust(struct snps_hdmirx_dev *hdmirx_dev,
  				   int total_offset, int single_offset)
  {
-@@ -3201,7 +3218,7 @@ static int hdmirx_audio_setup(struct snps_hdmirx_dev *hdmirx_dev, u32 fs)
+@@ -3202,7 +3219,7 @@ static int hdmirx_audio_setup(struct snps_hdmirx_dev *hdmirx_dev, u32 fs)
  	hdmirx_writel(hdmirx_dev, AUDIO_FIFO_MUTE_THR,
  		      AFIFO_THR_MUTE_LOW_QST(0x8) | AFIFO_THR_MUTE_HIGH_QST(0x178));
  
@@ -64,7 +63,7 @@ index df89e4614..5f7a7d4f1 100644
  	hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, AUDIO_ENABLE);
  
  	hdmirx_dev->audio_pre_state = 0;
-@@ -3236,17 +3253,20 @@ static void hdmirx_audio_work(struct work_struct *work)
+@@ -3240,25 +3257,28 @@ static void hdmirx_audio_work(struct work_struct *work)
  		container_of(to_delayed_work(work), struct snps_hdmirx_dev, audio_work);
  	unsigned long delay = 200;
  	int cur, total, single;
@@ -75,6 +74,14 @@ index df89e4614..5f7a7d4f1 100644
  		return;
  
  	fs = hdmirx_audio_fs(hdmirx_dev);
+ 	if (hdmirx_dev->audio_setup_pending) {
+ 		/* Retry once per tick, before touching the disabled FIFO. */
+ 		if (hdmirx_audio_setup(hdmirx_dev, fs ?: hdmirx_dev->audio_fs))
+ 			delay = 1000;
+ 		else
+ 			hdmirx_dev->audio_setup_pending = false;
+ 		goto out;
+ 	}
 +	channels = hdmirx_audio_channels(hdmirx_dev);
  	fifo = hdmirx_readl(hdmirx_dev, AUDIO_FIFO_STATUS2);
  
@@ -86,7 +93,7 @@ index df89e4614..5f7a7d4f1 100644
  		hdmirx_audio_fifo_reinit(hdmirx_dev);
  		hdmirx_dev->audio_pre_state = 0;
  		goto out;
-@@ -3256,9 +3276,15 @@ static void hdmirx_audio_work(struct work_struct *work)
+@@ -3268,9 +3288,15 @@ static void hdmirx_audio_work(struct work_struct *work)
  	total = cur - HDMIRX_AUDIO_INIT_STATE;
  	single = cur - hdmirx_dev->audio_pre_state;
  

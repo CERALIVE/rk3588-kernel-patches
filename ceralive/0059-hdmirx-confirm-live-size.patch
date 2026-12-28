@@ -1,0 +1,74 @@
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -433,6 +433,21 @@
+ 			   VPROC_HSYNC_POL_OVR_EN, 0);
+ }
+ 
++/* A single DMA size can be plausible even while the line count stalls. */
++static bool hdmirx_confirm_size(const struct v4l2_bt_timings *active,
++			       const struct v4l2_bt_timings *bt,
++			       u32 *width, u32 *height)
++{
++	if (bt->width == active->width && bt->height == active->height)
++		return true;
++	if (*width == bt->width && *height == bt->height)
++		return true;
++
++	*width = bt->width;
++	*height = bt->height;
++	return false;
++}
++
+ /*
+  * When querying DV timings during preview, if the DMA's timing is stable,
+  * we retrieve the timings directly from the DMA. However, if the current
+@@ -446,6 +461,8 @@
+ 	struct v4l2_bt_timings *bt = &timings->bt;
+ 	u32 val, tmdsqpclk_freq, pix_clk;
+ 	unsigned int num_retries = 0;
++	u32 width = 0, height = 0;
++	unsigned int confirmations = 0;
+ 	u32 field_type, deframer_st;
+ 	u64 tmp_data, tmds_clk;
+ 	bool is_dvi_mode;
+@@ -491,6 +508,8 @@
+ 	 * polarity doesn't match.
+ 	 */
+ 	if (!hdmirx_check_timing_valid(bt)) {
++		width = 0;
++		height = 0;
+ 		if (num_retries++ < 20) {
+ 			if (num_retries == 10)
+ 				hdmirx_toggle_polarity(hdmirx_dev);
+@@ -500,10 +519,30 @@
+ 		}
+ 
+ 		ret = -ERANGE;
++	} else if (vb2_is_streaming(&hdmirx_dev->stream.buf_queue) &&
++		   !hdmirx_confirm_size(&hdmirx_dev->timings.bt, bt,
++					&width, &height)) {
++		struct v4l2_fract period = v4l2_calc_timeperframe(&hdmirx_dev->timings);
++		u32 delay;
++
++		/* Re-read after one active frame, separately from polarity recovery. */
++		if (++confirmations > 2) {
++			ret = -ERANGE;
++			goto out;
++		}
++		delay = clamp_t(u64, DIV_ROUND_UP_ULL((u64)period.numerator * USEC_PER_SEC,
++						      period.denominator), 10000, 50000);
++		usleep_range(delay, delay + 1000);
++		if (signal_not_lock(hdmirx_dev)) {
++			ret = -ENOLCK;
++			goto out;
++		}
++		goto retry;
+ 	} else {
+ 		ret = 0;
+ 	}
+ 
++out:
+ 	mutex_unlock(&hdmirx_dev->work_lock);
+ 
+ 	return ret;
