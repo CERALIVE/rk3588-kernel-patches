@@ -1,0 +1,188 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 11:04:00 +0000
+Subject: [PATCH 72/73] media: synopsys: hdmirx: fence access after failed resume
+
+Block EDID changes and register access while clocks are off.
+If controller resume fails, removal must not disable clocks
+or interrupts again. Propagate initial enable errors too.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0072-hdmirx-powered-access.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive device tree only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index a4ceccf..0b42968 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -153,6 +153,7 @@ struct snps_hdmirx_dev {
+ 	struct delayed_work delayed_work_res_change;
+ 	struct hdmirx_cec *cec;
+ 	bool edid_ready; /* Protected by work_lock while publishing or removing CEC. */
++	bool clocks_off;
+ 	struct platform_device *audio_pdev;
+ 	struct clk *audio_clk;
+ 	struct delayed_work audio_work;
+@@ -244,6 +245,8 @@ static void hdmirx_writel(struct snps_hdmirx_dev *hdmirx_dev, int reg, u32 val)
+ {
+ 	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
+ 
++	if (hdmirx_dev->clocks_off)
++		return;
+ 	writel(val, hdmirx_dev->regs + reg);
+ }
+ 
+@@ -251,6 +254,8 @@ static u32 hdmirx_readl(struct snps_hdmirx_dev *hdmirx_dev, int reg)
+ {
+ 	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
+ 
++	if (hdmirx_dev->clocks_off)
++		return 0;
+ 	return readl(hdmirx_dev->regs + reg);
+ }
+ 
+@@ -272,6 +277,8 @@ static void hdmirx_update_bits(struct snps_hdmirx_dev *hdmirx_dev, int reg,
+ 
+ 	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
+ 
++	if (hdmirx_dev->clocks_off)
++		return;
+ 	val = readl(hdmirx_dev->regs + reg) & ~mask;
+ 	val |= (data & mask);
+ 	writel(val, hdmirx_dev->regs + reg);
+@@ -1232,6 +1239,10 @@ static void hdmirx_read_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev,
+ 	/* Reading another packet header replaces the shared snapshot. */
+ 	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
+ 
++	if (hdmirx_dev->clocks_off) {
++		memset(aviif, 0, 3 + 7 * 4);
++		return;
++	}
+ 	aviif[itr++] = HDMI_INFOFRAME_TYPE_AVI;
+ 	val = readl(hdmirx_dev->regs + PKTDEC_AVIIF_PH2_1);
+ 	aviif[itr++] = val & 0xff;
+@@ -1947,6 +1958,8 @@ static void hdmirx_stop_streaming(struct vb2_queue *queue)
+ 
+ 	v4l2_dbg(1, debug, v4l2_dev, "stream start stopping\n");
+ 	mutex_lock(&hdmirx_dev->stream_lock);
++	if (READ_ONCE(hdmirx_dev->clocks_off))
++		goto release;
+ 	WRITE_ONCE(stream->stopping, true);
+ 
+ 	/* wait last irq to return the buffer */
+@@ -1960,6 +1973,7 @@ static void hdmirx_stop_streaming(struct vb2_queue *queue)
+ 	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
+ 		hdmirx_dma_restore_lock(hdmirx_dev);
+ 	}
++release:
+ 	return_all_buffers(stream, VB2_BUF_STATE_ERROR);
+ 	mutex_unlock(&hdmirx_dev->stream_lock);
+ 	v4l2_dbg(1, debug, v4l2_dev, "stream stopping finished\n");
+@@ -2118,6 +2132,11 @@ static int hdmirx_start_streaming(struct vb2_queue *queue, unsigned int count)
+ 	int line_flag;
+ 
+ 	mutex_lock(&hdmirx_dev->stream_lock);
++	if (READ_ONCE(hdmirx_dev->clocks_off)) {
++		return_all_buffers(stream, VB2_BUF_STATE_QUEUED);
++		mutex_unlock(&hdmirx_dev->stream_lock);
++		return -EHOSTDOWN;
++	}
+ 	WRITE_ONCE(stream->sequence, 0);
+ 	stream->frame_error = false;
+ 	stream->line_flag_int_cnt = 0;
+@@ -3141,6 +3160,11 @@ static int hdmirx_disable(struct device *dev)
+ 	hdmirx_plugout(hdmirx_dev);
+ 	hdmirx_hpd_ctrl(hdmirx_dev, false);
+ 
++	/* CEC may still issue callbacks during unregister after a failed resume. */
++	scoped_guard(mutex, &hdmirx_dev->stream_lock) {
++		guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
++		WRITE_ONCE(hdmirx_dev->clocks_off, true);
++	}
+ 	clk_bulk_disable_unprepare(hdmirx_dev->num_clks, hdmirx_dev->clks);
+ 
+ 	v4l2_dbg(2, debug, v4l2_dev, "%s: suspend\n", __func__);
+@@ -3170,6 +3194,9 @@ static int hdmirx_enable(struct device *dev)
+ 	reset_control_bulk_deassert(HDMIRX_NUM_RST, hdmirx_dev->resets);
+ 	usleep_range(150, 160);
+ 
++	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock)
++		WRITE_ONCE(hdmirx_dev->clocks_off, false);
++
+ 	return 0;
+ }
+ 
+@@ -3239,6 +3266,9 @@ static __maybe_unused int hdmirx_suspend(struct device *dev)
+ 	hdmirx_audio_stop(hdmirx_dev);
+ 	mutex_unlock(&hdmirx_dev->audio_lock);
+ 
++	scoped_guard(mutex, &hdmirx_dev->work_lock)
++		hdmirx_dev->edid_ready = false;
++
+ 	hdmirx_disable_irq(dev);
+ 
+ 	/* TODO store CEC HW state */
+@@ -3298,6 +3328,8 @@ unlock:
+ 
+ 	/* Restore receiver IRQs and hotplug detection even if audio failed. */
+ 	hdmirx_enable_irq(dev);
++	scoped_guard(mutex, &hdmirx_dev->work_lock)
++		hdmirx_dev->edid_ready = true;
+ 
+ 	return ret;
+ }
+@@ -3846,7 +3878,9 @@ static int hdmirx_probe(struct platform_device *pdev)
+ 	hdmirx_dev->colorimetry = hdmirx_avi_colorimetry(HDMI_COLORIMETRY_NONE,
+ 							 0, 0, 0, true, 0);
+ 
+-	hdmirx_enable(dev);
++	ret = hdmirx_enable(dev);
++	if (ret)
++		return ret;
+ 
+ 	ret = hdmirx_init(hdmirx_dev);
+ 	if (ret)
+@@ -3951,8 +3985,10 @@ static void hdmirx_remove(struct platform_device *pdev)
+ 	scoped_guard(mutex, &hdmirx_dev->work_lock)
+ 		hdmirx_dev->edid_ready = false;
+ 
+-	hdmirx_disable_irq(dev);
+-
++	if (!hdmirx_dev->clocks_off) {
++		hdmirx_disable_irq(dev);
++		disable_irq(hdmirx_dev->cec->irq);
++	}
+ 	snps_hdmirx_cec_unregister(hdmirx_dev->cec);
+ 
+ 	vb2_video_unregister_device(&hdmirx_dev->stream.vdev);
+@@ -3963,7 +3999,8 @@ static void hdmirx_remove(struct platform_device *pdev)
+ 	hdmirx_dev->rgb_range = NULL;
+ 	hdmirx_dev->content_type = NULL;
+ 
+-	hdmirx_disable(dev);
++	if (!hdmirx_dev->clocks_off)
++		hdmirx_disable(dev);
+ 
+ 	reset_control_bulk_assert(HDMIRX_NUM_RST, hdmirx_dev->resets);
+ }
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c
+index 8e470c0..99f597b 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx_cec.c
+@@ -269,7 +269,5 @@ struct hdmirx_cec *snps_hdmirx_cec_register(struct hdmirx_cec_data *data)
+ 
+ void snps_hdmirx_cec_unregister(struct hdmirx_cec *cec)
+ {
+-	disable_irq(cec->irq);
+-
+ 	cec_unregister_adapter(cec->adap);
+ }

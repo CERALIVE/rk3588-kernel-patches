@@ -40,14 +40,51 @@ union hdmi_infoframe {
 	struct { u8 video_code, colorspace, pixel_repeat; } avi;
 	struct { struct {u8 vic;} hdmi; } vendor;
 };
+struct vb2_buffer { u64 timestamp; };
+struct vb2_v4l2_buffer { struct vb2_buffer vb2_buf; u32 sequence, field; };
+struct hdmirx_buffer { struct vb2_v4l2_buffer vb; };
+struct v4l2_format_info { u32 mem_planes; };
+struct v4l2_device { int unused; };
+struct hdmirx_stream {
+	u32 line_flag_int_cnt, irq_stat, sequence;
+	bool stopping, frame_error;
+	struct hdmirx_buffer *curr_buf, *next_buf;
+	const struct v4l2_format_info *out_finfo;
+	struct { struct { u32 sizeimage; } plane_fmt[1]; } pixm;
+};
 struct snps_hdmirx_dev {
 	u32 *regs, link_generation, dma_htotal;
 	int rst_lock;
-	bool have_avi;
+	bool have_avi, clocks_off;
 	u8 dma_vic, dma_hdmi_vic, stable_frames;
 	struct v4l2_dv_timings timings;
-	struct { u32 line_flag_int_cnt; } stream;
+	struct hdmirx_stream stream;
+	struct v4l2_device v4l2_dev;
 };
+static struct hdmirx_buffer first, second;
+static const struct v4l2_format_info format = {1};
+static int delivered, result;
+enum { V4L2_DV_INTERLACED = 1, V4L2_FIELD_INTERLACED_TB, V4L2_FIELD_NONE,
+	VB2_BUF_STATE_ERROR, VB2_BUF_STATE_DONE };
+#define IRQ_HANDLED (assert(irq==0),1)
+typedef int irqreturn_t;
+#define READ_ONCE(x) (x)
+#define WRITE_ONCE(x,v) ((x)=(v))
+#define wake_up(x) assert(false)
+#define ktime_get_ns() 1
+#define vb2_set_plane_payload(b,i,n) assert((b) && (i)==0 && (n)==42)
+#define v4l2_dbg(l,d,v,...) do { (void)(v); if (0) printf(__VA_ARGS__); } while (0)
+#define line_flag_int_handler(d,h) assert(false)
+#define hdmirx_update_bits(...) assert(false)
+static void vb2_buffer_done(struct vb2_buffer *b, int state) {
+	assert(b==&first.vb.vb2_buf);
+	delivered++;
+	result=state;
+}
+static void hdmirx_writel(struct snps_hdmirx_dev *d, u32 reg, u32 val) {
+	assert(reg==DMA_CONFIG5 && val==0xffffffff);
+	d->regs[DMA_STATUS1]=0;
+}
 static struct snps_hdmirx_dev rx;
 static u32 regs[0x5100];
 static bool invalid, reset;
@@ -68,7 +105,7 @@ static u32 readl(u32 *p) {
 	return *p;
 }
 static inline u32 hdmirx_readl(struct snps_hdmirx_dev *r,u32 offset) {
-	assert(!r->rst_lock && offset==CMU_TMDSQPCLK_FREQ);
+	assert(!r->rst_lock && (offset==CMU_TMDSQPCLK_FREQ || offset==DMA_STATUS1 || offset==DMA_STATUS13));
 	return r->regs[offset];
 }
 static void writel(u32 val,u32 *p) {
@@ -115,6 +152,11 @@ static int hdmi_infoframe_unpack(union hdmi_infoframe *f,u8 *p,unsigned n) {
 static void setup(u8 vic) {
 	memset(regs,0,sizeof(regs));
 	rx=(struct snps_hdmirx_dev){.regs=regs,.have_avi=true};
+	rx.stream.curr_buf=&first;
+	rx.stream.next_buf=&second;
+	rx.stream.out_finfo=&format;
+	rx.stream.pixm.plane_fmt[0].sizeimage=42;
+	delivered=0;
 	invalid=reset=false;
 	packet=(union hdmi_infoframe){.avi.video_code=vic};
 	assert(v4l2_find_dv_timings_cea861_vic(&rx.timings,vic));
@@ -158,6 +200,35 @@ static void qualify(void) {
 	assert(!(regs[DMA_CONFIG7]&4095) && rx.stable_frames==30);
 }
 int main(void) {
+	const u32 faults[]={0,HDMIRX_AXI_ERROR_INT_EN,FIFO_UNDERFLOW_INT_EN,
+		FIFO_OVERFLOW_INT_EN,LAST_FRAME_AXI_UNFINISH_INT_EN,HDMIRX_LOCK_DISABLE_INT};
+	for (unsigned i=0;i<sizeof(faults)/sizeof(faults[0]);i++) {
+		for (int separate=0;separate<=1;separate++) {
+			setup(16); start(); qualify();
+			if (separate) {
+				regs[DMA_STATUS1]=faults[i];
+				hdmirx_dma_irq_handler(0,&rx);
+				assert(!delivered);
+			}
+			regs[DMA_STATUS1]=HDMIRX_DMA_IDLE_INT | (separate?0:faults[i]);
+			hdmirx_dma_irq_handler(0,&rx);
+			assert(delivered==1 && result==(i?VB2_BUF_STATE_ERROR:VB2_BUF_STATE_DONE));
+			assert(rx.stream.curr_buf==&second && !rx.stream.next_buf && !rx.stream.frame_error);
+		}
+	}
+	setup(16); start();
+	rx.stream.line_flag_int_cnt=7;
+	rx.stream.next_buf=NULL;
+	for (int j=0;j<31;j++) hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
+	assert(!rx.stable_frames && (regs[DMA_CONFIG7]&4095)==2);
+	for (int phase=0;phase<2;phase++) {
+		setup(16); start();
+		if (phase) qualify();
+		rx.stream.line_flag_int_cnt=7;
+		regs[CMU_TMDSQPCLK_FREQ]=37088;
+		hdmirx_dma_qualify(&rx,HDMIRX_DMA_IDLE_INT);
+		assert(!rx.dma_vic && (regs[DMA_CONFIG7]&4095)==2);
+	}
 	setup(16);
 	u8 raw[31];
 	hdmirx_read_avi_infoframe(&rx,raw);
@@ -165,9 +236,12 @@ int main(void) {
 #ifdef HAS_AUDIO
 	regs[PKTDEC_ACR_PB3_0]=swab32(148500U);
 	regs[PKTDEC_ACR_PB7_4]=swab32(6144U<<8);
-	assert(hdmirx_audio_fs(&rx)==48000 && !rx.rst_lock);
+	bool hbr = true;
+	assert(hdmirx_audio_fs(&rx,&hbr)==48000 && !hbr && !rx.rst_lock);
+	regs[PKTDEC_ACR_PB7_4]=swab32(98304U<<8);
+	assert(hdmirx_audio_fs(&rx,&hbr)==0 && hbr && !rx.rst_lock);
 	regs[PKTDEC_ACR_PB3_0]=0;
-	assert(hdmirx_audio_fs(&rx)==0 && !rx.rst_lock);
+	assert(hdmirx_audio_fs(&rx,&hbr)==0 && !hbr && !rx.rst_lock);
 #endif
 	u8 modes[]={4,16,31,95};
 	for (unsigned i=0;i<sizeof(modes);i++) {

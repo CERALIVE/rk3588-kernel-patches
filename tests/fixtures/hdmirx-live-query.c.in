@@ -1,0 +1,91 @@
+/* Run the complete applied timing reader across retries and stalled DMA. */
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <linux/videodev2.h>
+typedef uint32_t u32;
+typedef unsigned long long u64;
+#define BIT(n) (1U << (n))
+#define GENMASK(h,l) ((~0U >> (31-(h))) & (~0U << (l)))
+#include "registers.inc"
+#define DMA_STATUS4 0x443c
+#define DMA_STATUS5 0x4440
+#define HDMIRX_YUV420 3
+#define READ_ONCE(x) (x)
+#define USEC_PER_SEC 1000000
+#define DIV_ROUND_UP_ULL(n,d) (((n)+(d)-1)/(d))
+#define clamp_t(type,n,l,h) ((type)(n)<(l)?(l):(type)(n)>(h)?(h):(n))
+#define do_div(n,d) ((n)/=(d))
+#define div_u64(n,d) (assert((d) != 0), (n)/(d))
+#define v4l2_dbg(a,b,v,...) do { (void)(v); if (0) printf(__VA_ARGS__); } while (0)
+#define mutex_lock(p) assert(!(*(p))++)
+#define mutex_unlock(p) assert((*(p))-- == 1)
+#define hdmirx_toggle_polarity(d) assert(false)
+#define vb2_is_streaming(p) (*(p))
+#define v4l2_calc_timeperframe(t) ((struct v4l2_fract){1001,60000})
+struct v4l2_device { int unused; };
+struct snps_hdmirx_dev {
+	struct v4l2_device v4l2_dev;
+	struct v4l2_dv_timings timings;
+	struct { bool buf_queue; u32 sequence; } stream;
+	int work_lock, color_depth, pix_fmt;
+};
+static struct snps_hdmirx_dev rx;
+static u32 regs[0x5100];
+static int waits;
+static bool lost, advance, unlock_on_wait;
+static bool signal_not_lock(struct snps_hdmirx_dev *d)
+{
+	assert(d == &rx);
+	return lost;
+}
+static u32 hdmirx_readl(struct snps_hdmirx_dev *d, u32 reg)
+{
+	assert(d->work_lock);
+	return regs[reg];
+}
+static void usleep_range(u32 low, u32 high)
+{
+	assert(low < high && ++waits <= 2);
+	lost = unlock_on_wait;
+	if (advance)
+		rx.stream.sequence++;
+	regs[DMA_STATUS2] = (1280U << 16) | 720;
+	regs[DMA_STATUS3] = (1650U << 16) | 750;
+}
+#include "query.inc"
+int main(void)
+{
+	struct v4l2_dv_timings t;
+	rx.timings.bt.width = 1920;
+	rx.timings.bt.height = 1080;
+	rx.color_depth = 24;
+	rx.stream.buf_queue = true;
+	regs[DMA_CONFIG6] = HDMIRX_DMA_EN;
+	regs[CMU_TMDSQPCLK_FREQ] = 18563;
+	regs[DMA_STATUS2] = (1280U << 16) | 720;
+	regs[DMA_STATUS3] = (1650U << 16) | 750;
+	regs[DMA_STATUS4] = (40U << 16) | 5;
+	regs[DMA_STATUS5] = (220U << 16) | 20;
+	assert(hdmirx_get_detected_timings(&rx, &t) == -ERANGE && !rx.work_lock);
+	waits = 0;
+	regs[DMA_CONFIG6] = 0;
+	assert(!hdmirx_get_detected_timings(&rx, &t) && waits == 1 && t.bt.height == 720);
+	regs[DMA_CONFIG6] = HDMIRX_DMA_EN;
+	waits = 0;
+	advance = true;
+	assert(!hdmirx_get_detected_timings(&rx, &t) && waits == 1 && t.bt.width == 1280);
+	waits = 0;
+	regs[DMA_STATUS2] = 0;
+	unlock_on_wait = true;
+	assert(hdmirx_get_detected_timings(&rx, &t) == -ENOLCK && waits == 1);
+	lost = unlock_on_wait = false;
+	waits = 0;
+	regs[DMA_STATUS3] = 0;
+	assert(!hdmirx_get_detected_timings(&rx, &t) && waits == 2 && !rx.work_lock);
+	puts("PASS: stalled DMA, advancing mode, unlock during retry, zero totals");
+}

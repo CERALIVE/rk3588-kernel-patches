@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <errno.h>
 
 typedef uint32_t u32;
 struct v4l2_device { int unused; };
@@ -13,12 +14,34 @@ struct snps_hdmirx_dev {
 	struct device *dev;
 	struct v4l2_device v4l2_dev;
 	int phy_rw_lock, cr_write_done, cr_read_done;
+	bool phy_write_failed;
+	bool clocks_off, audio_removing, edid_ready;
+	int audio_lock, work_lock;
+	void *audio_pdev, *rgb_range, *content_type;
+	struct { int irq; } *cec;
 };
 struct device { struct snps_hdmirx_dev *rx; };
+struct platform_device { struct device dev; };
+static int cec_removed, gated, video_removed;
+#define scoped_guard(type,p) if ((p)==&rx.work_lock)
+#define mutex_lock(p) assert(!(*(p))++)
+#define mutex_unlock(p) assert((*(p))-- == 1)
+#define hdmirx_audio_stop(d) assert((d)->audio_removing && (d)->audio_lock)
+#define platform_device_unregister(p) assert(false)
+#define v4l2_debugfs_if_free(p) ((void)0)
+#define debugfs_remove_recursive(p) ((void)0)
+#define snps_hdmirx_cec_unregister(p) do { assert(!irqs && !rx.edid_ready); cec_removed++; } while (0)
+#define vb2_video_unregister_device(p) (video_removed++)
+#define v4l2_ctrl_handler_free(p) ((void)0)
+#define v4l2_device_unregister(p) ((void)0)
+#define hdmirx_disable(d) (gated++)
+#define reset_control_bulk_assert(n,r) ((void)0)
 static struct snps_hdmirx_dev rx;
 static unsigned int irqs;
 static int timeouts, writes, completions;
-static bool armed;
+static bool armed, write_status;
+static bool withhold;
+#define synchronize_irq(n) assert((n)==rx.hdmi_irq && !armed)
 #define dev_get_drvdata(d) ((d)->rx)
 #define system_dfl_wq NULL
 #define msecs_to_jiffies(n) (n)
@@ -26,9 +49,9 @@ static bool armed;
 #define v4l2_dbg(level, debug, d, ...) ((void)(d))
 #define guard(type) (void)
 #define reinit_completion(p) (*(p) = 0)
-#define complete(p) (*(p) = 1)
+#define complete(p) do { assert(!write_status); *(p) = 1; } while (0)
 #define process_signal_change(d) assert(false)
-#define hdmirx_clear_interrupt(d, reg, bits) ((void)0)
+#define hdmirx_clear_interrupt(d, reg, bits) (write_status = false)
 #define hdmirx_update_bits(d, reg, mask, val) do { \
 	if ((mask) == PHYCREG_CR_WRITE_DONE) armed = !!(val); \
 } while (0)
@@ -57,7 +80,8 @@ static int wait_for_completion_timeout(int *done, int limit)
 	bool handled = false;
 
 	assert(done == &rx.cr_write_done && !*done && limit == 20);
-	if (armed && (irqs & rx.hdmi_irq)) {
+	if (armed && !withhold && (irqs & rx.hdmi_irq)) {
+		write_status = true;
 		mainunit_2_int_handler(&rx, PHYCREG_CR_WRITE_DONE, &handled);
 		assert(handled && !armed && *done);
 		completions++;
@@ -144,5 +168,21 @@ int main(void)
 		queue_delayed_work(NULL, res, 0);
 		assert(res->pending);
 	}
-	puts("PASS: 16 link-work combinations, retry fencing and resume");
+	withhold = true;
+	writes = 0;
+	run_writes(&rx);
+	assert(timeouts == 1 && writes == 1 && !armed && rx.phy_write_failed);
+	withhold = false;
+	run_writes(&rx);
+	assert(writes == 1);
+	rx.phy_write_failed = false; /* The next PHY reset starts a new batch. */
+	run_writes(&rx);
+	assert(writes == 16 && !armed);
+	struct platform_device pdev = { .dev = dev };
+	hdmirx_disable_irq(&dev);
+	rx.clocks_off = true;
+	hdmirx_remove(&pdev);
+	assert(cec_removed == 1 && video_removed == 1 && !gated);
+	assert(hot->disabled == 1 && res->disabled == 1);
+	puts("PASS: 16 link-work combinations, retry fencing, resume and write timeout");
 }

@@ -81,6 +81,9 @@ Read the [full CI contract](docs/agents/ci.md) and workflow for candidate-matrix
 - rebase rules never touch +/- lines; first-party revisions need intent ledgers; other payload drift needs a fresh fixup or STOP.
 - system-uncached is a userspace ABI: never rename or alias it; permissions stay in udev; hardware proof is mandatory.
 - Never restore ASoC callbacks/control mutex use in the audio worker; preserve RK3588 HDMI-IN and both boards' DT wiring.
+- Keep audio reconnect and resume fixes separate from the original worker and channel patches. See `docs/REBASE-v7.2.md`.
+- Preserve the distinction between missing clock data and confirmed unsupported HDMI transport. See `tests/test_hdmirx_audio_v4.py`.
+- Exercise faulted buffer delivery and timing retries on the applied driver with `tests/hdmirx-dma.sh`.
 - Keep completion IRQs live through link-work drain and packet reads atomic; run the applied HDMI gates in `scripts/apply.sh`. See `docs/REBASE-v7.2.md`.
 - Never claim 0050 fixes RGA2 SError or invent its Fixes tag; quote board results only with matching pasted transcripts/base.
 - Keep N/A board legs; never tick unrun work or claim mock/code evidence as hardware qualification or the MIT licence branch.

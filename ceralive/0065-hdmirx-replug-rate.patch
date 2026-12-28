@@ -1,0 +1,34 @@
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -2818,6 +2818,8 @@ static void hdmirx_plugin(struct snps_hdmirx_dev *hdmirx_dev)
+ 	hdmirx_submodule_init(hdmirx_dev);
+ 	hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED,
+ 			   POWERPROVIDED);
++	/* The packet registers can still contain the previous source's ACR. */
++	hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR, PKTDEC_ACR_RCV_CLEAR);
+ 	hdmirx_hpd_ctrl(hdmirx_dev, true);
+ 	hdmirx_phy_config(hdmirx_dev);
+ 	hdmirx_interrupts_setup(hdmirx_dev, true);
+@@ -3512,5 +3514,7 @@ static void hdmirx_audio_link(struct snps_hdmirx_dev *hdmirx_dev, bool ready)
+ static void hdmirx_audio_link(struct snps_hdmirx_dev *hdmirx_dev, bool ready)
+ {
++	u32 fs = 0;
++
+ 	guard(mutex)(&hdmirx_dev->audio_lock);
+ 
+ 	hdmirx_audio_stop(hdmirx_dev);
+@@ -3522,9 +3526,12 @@ static void hdmirx_audio_link(struct snps_hdmirx_dev *hdmirx_dev, bool ready)
+ 	if (!ready || !hdmirx_dev->audio_streaming)
+ 		return;
+ 
++	if (hdmirx_readl(hdmirx_dev, PKT_2_INT_STATUS) & PKTDEC_ACR_RCV_IRQ)
++		fs = hdmirx_audio_fs(hdmirx_dev);
++
+ 	/* Only the worker owns pending setup until the next synchronous drain. */
+ 	hdmirx_dev->audio_setup_pending =
+-		hdmirx_audio_setup(hdmirx_dev, hdmirx_dev->audio_fs) != 0;
++		hdmirx_audio_setup(hdmirx_dev, fs ?: hdmirx_dev->audio_fs) != 0;
+ 	WRITE_ONCE(hdmirx_dev->audio_running, true);
+ 	mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
+ 			 msecs_to_jiffies(hdmirx_dev->audio_setup_pending ? 1000 : 200));

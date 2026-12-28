@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 11:03:00 +0000
+Subject: [PATCH 71/73] media: synopsys: hdmirx: confirm progress on live timing retries
+
+Do not mistake frozen dimensions for a new mode while DMA
+runs. Check signal lock on every retry and discard zero
+timing totals before computing the frame rate.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0071-hdmirx-live-progress.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive device tree only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 5a4731e..a4ceccf 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -344,6 +344,8 @@ static void hdmirx_get_timings(struct snps_hdmirx_dev *hdmirx_dev,
+ 	val = hdmirx_readl(hdmirx_dev, DMA_STATUS3);
+ 	htotal = (val >> 16) & 0xffff;
+ 	vtotal = val & 0xffff;
++	if (!htotal || !vtotal)
++		return;
+ 
+ 	val = hdmirx_readl(hdmirx_dev, DMA_STATUS4);
+ 	hs = (val >> 16) & 0xffff;
+@@ -485,6 +487,10 @@ static int hdmirx_get_detected_timings(struct snps_hdmirx_dev *hdmirx_dev,
+ 
+ 	mutex_lock(&hdmirx_dev->work_lock);
+ retry:
++	if (signal_not_lock(hdmirx_dev)) {
++		ret = -ENOLCK;
++		goto out;
++	}
+ 	memset(timings, 0, sizeof(struct v4l2_dv_timings));
+ 	timings->type = V4L2_DV_BT_656_1120;
+ 
+@@ -538,6 +544,7 @@ retry:
+ 		   !hdmirx_confirm_size(&hdmirx_dev->timings.bt, bt,
+ 					&width, &height)) {
+ 		struct v4l2_fract period = v4l2_calc_timeperframe(&hdmirx_dev->timings);
++		u32 sequence = READ_ONCE(hdmirx_dev->stream.sequence);
+ 		u32 delay;
+ 
+ 		/* Re-read after one active frame, separately from polarity recovery. */
+@@ -548,9 +555,13 @@ retry:
+ 		delay = clamp_t(u64, DIV_ROUND_UP_ULL((u64)period.numerator * USEC_PER_SEC,
+ 						      period.denominator), 10000, 50000);
+ 		usleep_range(delay, delay + 1000);
+-		if (signal_not_lock(hdmirx_dev)) {
+-			ret = -ENOLCK;
+-			goto out;
++		/* A live DMA stall can leave the same wrong size latched.
++		 * A real mode change stops DMA until userspace reconfigures it.
++		 */
++		if (sequence == READ_ONCE(hdmirx_dev->stream.sequence) &&
++		    (hdmirx_readl(hdmirx_dev, DMA_CONFIG6) & HDMIRX_DMA_EN)) {
++			width = 0;
++			height = 0;
+ 		}
+ 		goto retry;
+ 	} else {

@@ -5,7 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 src=${1:?applied kernel tree}/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 tmp=$(mktemp -d)
 trap 'rm -f "$tmp/link.inc" "$tmp/order"; rmdir "$tmp"' EXIT
-awk '/^static (void|int) (hdmirx_(disable|enable)_irq|hdmirx_phy_register_write|mainunit_2_int_handler)\(/ {copy=1}
+awk '/^static (void|int) (hdmirx_(disable|enable)_irq|hdmirx_phy_register_write|mainunit_2_int_handler|hdmirx_remove)\(/ {copy=1}
      /^static void hdmirx_phy_config\(/ {phy=1; print "static void run_writes(struct snps_hdmirx_dev *hdmirx_dev) {"}
      phy && /hdmirx_phy_register_write\(/ {call=1}
      call {print; if (/;/) call=0}

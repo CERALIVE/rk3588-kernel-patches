@@ -1,0 +1,110 @@
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index bbeae7d..904fcb6 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -151,6 +151,7 @@ struct snps_hdmirx_dev {
+ 	struct delayed_work delayed_work_hotplug;
+ 	struct delayed_work delayed_work_res_change;
+ 	struct hdmirx_cec *cec;
++	bool edid_ready; /* Protected by work_lock while publishing or removing CEC. */
+ 	struct platform_device *audio_pdev;
+ 	struct clk *audio_clk;
+ 	struct delayed_work audio_work;
+@@ -812,6 +813,11 @@ static int hdmirx_set_edid(struct file *file, void *fh, struct v4l2_edid *edid)
+ 	 */
+ 	mutex_lock(&hdmirx_dev->work_lock);
+ 
++	if (!hdmirx_dev->edid_ready) {
++		mutex_unlock(&hdmirx_dev->work_lock);
++		return -ENODEV;
++	}
++
+ 	/*
+ 	 * Some sources won't re-read EDID unless we avoid IRQ races and
+ 	 * force a full plugout/HPD low sequence. On several tested devices,
+@@ -2371,14 +2377,12 @@ static void mainunit_2_int_handler(struct snps_hdmirx_dev *hdmirx_dev,
+ 	if (status & PHYCREG_CR_WRITE_DONE) {
+ 		hdmirx_update_bits(hdmirx_dev, MAINUNIT_2_INT_MASK_N,
+ 				   PHYCREG_CR_WRITE_DONE, 0);
+-		complete(&hdmirx_dev->cr_write_done);
+ 		*handled = true;
+ 	}
+ 
+ 	if (status & PHYCREG_CR_READ_DONE) {
+ 		hdmirx_update_bits(hdmirx_dev, MAINUNIT_2_INT_MASK_N,
+ 				   PHYCREG_CR_READ_DONE, 0);
+-		complete(&hdmirx_dev->cr_read_done);
+ 		*handled = true;
+ 	}
+ 
+@@ -2390,6 +2394,12 @@ static void mainunit_2_int_handler(struct snps_hdmirx_dev *hdmirx_dev,
+ 
+ 	hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_2_INT_CLEAR, 0xffffffff);
+ 	hdmirx_writel(hdmirx_dev, MAINUNIT_2_INT_FORCE, 0x0);
++
++	/* The waiter can issue its next transaction as soon as it wakes. */
++	if (status & PHYCREG_CR_WRITE_DONE)
++		complete(&hdmirx_dev->cr_write_done);
++	if (status & PHYCREG_CR_READ_DONE)
++		complete(&hdmirx_dev->cr_read_done);
+ }
+ 
+ static void pkt_2_int_handler(struct snps_hdmirx_dev *hdmirx_dev,
+@@ -3183,9 +3193,12 @@ static void hdmirx_audio_stop(struct snps_hdmirx_dev *hdmirx_dev)
+ 	hdmirx_dev->audio_setup_pending = false;
+ }
+ 
++static __maybe_unused int hdmirx_resume(struct device *dev);
++
+ static __maybe_unused int hdmirx_suspend(struct device *dev)
+ {
+ 	struct snps_hdmirx_dev *hdmirx_dev = dev_get_drvdata(dev);
++	int ret;
+ 
+ 	/*
+ 	 * Stop the audio worker before the controller clocks are gated;
+@@ -3193,6 +3206,11 @@ static __maybe_unused int hdmirx_suspend(struct device *dev)
+ 	 * resume() while a capture stream is active.
+ 	 */
+ 	mutex_lock(&hdmirx_dev->audio_lock);
++	/* A failed controller resume still owns the previous disable depth. */
++	if (hdmirx_dev->audio_suspended) {
++		mutex_unlock(&hdmirx_dev->audio_lock);
++		return 0;
++	}
+ 	hdmirx_dev->audio_suspended = true;
+ 	hdmirx_audio_stop(hdmirx_dev);
+ 	mutex_unlock(&hdmirx_dev->audio_lock);
+@@ -3202,7 +3220,10 @@ static __maybe_unused int hdmirx_suspend(struct device *dev)
+ 	/* TODO store CEC HW state */
+ 	disable_irq(hdmirx_dev->cec->irq);
+ 
+-	return hdmirx_disable(dev);
++	ret = hdmirx_disable(dev);
++	if (ret)
++		hdmirx_resume(dev);
++	return ret;
+ }
+ 
+ static __maybe_unused int hdmirx_resume(struct device *dev)
+@@ -3858,6 +3879,9 @@ static int hdmirx_probe(struct platform_device *pdev)
+ 
+ 	hdmirx_enable_irq(dev);
+ 
++	scoped_guard(mutex, &hdmirx_dev->work_lock)
++		hdmirx_dev->edid_ready = true;
++
+ 	hdmirx_dev->debugfs_dir = debugfs_create_dir(hdmirx_dev->v4l2_dev.name,
+ 						     v4l2_debugfs_root());
+ 
+@@ -3899,6 +3923,10 @@ static void hdmirx_remove(struct platform_device *pdev)
+ 	v4l2_debugfs_if_free(hdmirx_dev->infoframes);
+ 	debugfs_remove_recursive(hdmirx_dev->debugfs_dir);
+ 
++	/* Finish any EDID write before tearing down the adapter it uses. */
++	scoped_guard(mutex, &hdmirx_dev->work_lock)
++		hdmirx_dev->edid_ready = false;
++
+ 	hdmirx_disable_irq(dev);
+ 
+ 	snps_hdmirx_cec_unregister(hdmirx_dev->cec);

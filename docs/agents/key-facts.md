@@ -232,7 +232,10 @@ EDID guard, `0041` AVI colorimetry, audio v4 migration (`0042`–`0049`, retirin
 `0005`/`0006`/`0017`), `0050` pmdomain idle-request unwind, `0051` no-signal
 logging, `0029` retirement, the Type-C changes (`0052` through `0058`) and
 HDMI live size confirmation (`0059`) plus receiver lifetime, packet and DMA
-changes (`0060` through `0062`), that yields **43 active members across 62 slots**.
+changes (`0060` through `0062`) and audio reconnect and resume fixes
+(`0063` through `0068`), power ordering, buffer integrity and timing progress
+(`0069` through `0071`), powered access and packet receipts (`0072` and
+`0073`), that yields **54 active members across 73 slots**.
 `SERIES_TOTAL` is the slot ceiling, never the
 member count, and retirement never shrinks it.
 

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 10:30:00 +0000
+Subject: [PATCH 65/73] media: synopsys: hdmirx: use a fresh audio rate on reconnect
+
+An open capture used the old source rate until the first worker
+tick even when the new rate was available. Clear the ACR receipt
+before raising HPD and prefer a new valid rate at link setup.
+Keep the previous rate as fallback while waiting for valid ACR.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0065-hdmirx-replug-rate.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive device tree only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -2818,6 +2818,8 @@ static void hdmirx_plugin(struct snps_hdmirx_dev *hdmirx_dev)
+ 	hdmirx_submodule_init(hdmirx_dev);
+ 	hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED,
+ 			   POWERPROVIDED);
++	/* The packet registers can still contain the previous source's ACR. */
++	hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR, PKTDEC_ACR_RCV_CLEAR);
+ 	hdmirx_hpd_ctrl(hdmirx_dev, true);
+ 	hdmirx_phy_config(hdmirx_dev);
+ 	hdmirx_interrupts_setup(hdmirx_dev, true);
+@@ -3512,5 +3514,7 @@ static void hdmirx_audio_link(struct snps_hdmirx_dev *hdmirx_dev, bool ready)
+ static void hdmirx_audio_link(struct snps_hdmirx_dev *hdmirx_dev, bool ready)
+ {
++	u32 fs = 0;
++
+ 	guard(mutex)(&hdmirx_dev->audio_lock);
+ 
+ 	hdmirx_audio_stop(hdmirx_dev);
+@@ -3522,9 +3526,12 @@ static void hdmirx_audio_link(struct snps_hdmirx_dev *hdmirx_dev, bool ready)
+ 	if (!ready || !hdmirx_dev->audio_streaming)
+ 		return;
+ 
++	if (hdmirx_readl(hdmirx_dev, PKT_2_INT_STATUS) & PKTDEC_ACR_RCV_IRQ)
++		fs = hdmirx_audio_fs(hdmirx_dev);
++
+ 	/* Only the worker owns pending setup until the next synchronous drain. */
+ 	hdmirx_dev->audio_setup_pending =
+-		hdmirx_audio_setup(hdmirx_dev, hdmirx_dev->audio_fs) != 0;
++		hdmirx_audio_setup(hdmirx_dev, fs ?: hdmirx_dev->audio_fs) != 0;
+ 	WRITE_ONCE(hdmirx_dev->audio_running, true);
+ 	mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
+ 			 msecs_to_jiffies(hdmirx_dev->audio_setup_pending ? 1000 : 200));

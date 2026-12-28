@@ -49,7 +49,9 @@ enum { CMU_TMDSQPCLK_FREQ, PKTDEC_ACR_PH2_1, PKTDEC_ACR_PB3_0,
        PKTDEC_ACR_PB7_4, AUDIO_PROC_CONFIG0, AUDIO_PROC_CONFIG3,
        PKTDEC_AUDIF_PH2_1, PKTDEC_AUDIF_PB3_0, AUDIO_FIFO_STATUS2,
        AUDIO_FIFO_CONTROL, AUDIO_FIFO_THR_PASS, AUDIO_FIFO_THR,
-       AUDIO_FIFO_MUTE_THR, GLOBAL_SWENABLE, REG_COUNT };
+       AUDIO_FIFO_MUTE_THR, GLOBAL_SWENABLE, PKT_2_INT_STATUS, REG_COUNT };
+#define PKTDEC_ACR_RCV_IRQ (1U << 3)
+#define PKTDEC_AUDIF_RCV_IRQ (1U << 13)
 enum { AUDIO_ENABLE = 1U << 9, HDMIRX_AUDIO_INIT_FIFO_STATE = 128 };
 #define AFIFO_THR_LOW_QST(x) (((x) & 0x3ffU) << 16)
 #define AFIFO_THR_HIGH_QST(x) ((x) & 0x3ffU)
@@ -62,11 +64,20 @@ struct work_struct { int unused; };
 struct delayed_work { struct work_struct work; };
 struct cec { int irq; };
 struct device { struct snps_hdmirx_dev *data; };
+struct hdmi_codec_daifmt { int fmt; };
+struct hdmi_codec_params { u32 sample_rate; };
+enum { HDMI_SPDIF = 2, EOPNOTSUPP = 95, ENODEV = 19, EHOSTDOWN = 112, ENOLINK = 67 };
+#define dev_dbg(...) ((void)0)
+static bool cable = true;
+#define tx_5v_power_present(d) (cable)
 struct snps_hdmirx_dev {
     void *dev, *audio_clk;
     u32 audio_fs, audio_clkrate, audio_channels;
     bool audio_running, audio_streaming;
     bool audio_link_ready, audio_removing, audio_suspended, audio_setup_pending;
+    bool audio_wait_supported;
+    bool edid_ready;
+    int work_lock;
     int hdmi_irq, dma_irq, det_irq, edid_blocks_written;
     struct cec *cec;
     struct delayed_work delayed_work_hotplug, delayed_work_res_change;
@@ -80,7 +91,7 @@ struct snps_hdmirx_dev {
 static u32 regs[REG_COUNT], clock_rate;
 static int clock_error, clock_calls, drains, fifo_writes, notifications, queued;
 static unsigned long queued_delay;
-static int irqs, hotplug, power_error;
+static int irqs, hotplug, power_error, sleep_error, disables;
 static bool expect_pending_at_drain;
 static struct snps_hdmirx_dev *draining;
 #define __maybe_unused
@@ -114,8 +125,8 @@ static inline void enable_delayed_work(struct delayed_work *work)
 #define mutex_lock(lock) assert(!(*(lock))++)
 #define mutex_unlock(lock) assert((*(lock))-- == 1)
 #define hdmirx_enable(dev) power_error
-#define hdmirx_disable(dev) 0
-#define hdmirx_disable_irq(dev) (irqs &= ~7)
+#define hdmirx_disable(dev) (sleep_error)
+#define hdmirx_disable_irq(dev) (disables++, irqs &= ~7)
 #define disable_irq(irq) (irqs &= ~(irq))
 #define enable_irq(irq) (irqs |= (irq))
 #define hdmirx_write_edid_data(...) abort()
@@ -176,6 +187,7 @@ static void notify(void *dev, bool present)
 { (void)dev; (void)present; notifications++; }
 static void source_audio(u32 fs, u32 channels, u32 coding_type)
 {
+    regs[PKT_2_INT_STATUS] = PKTDEC_ACR_RCV_IRQ | PKTDEC_AUDIF_RCV_IRQ;
     /* 148.5 MHz TMDS; CTS/N pairs recover exact source rates. */
     regs[CMU_TMDSQPCLK_FREQ] = 37125;
     regs[PKTDEC_ACR_PB3_0] = swab32(fs == 44100 ? 165000 : 148500);
@@ -224,13 +236,13 @@ int main(int argc, char **argv)
         regs[CMU_TMDSQPCLK_FREQ] = 37125;
         regs[PKTDEC_ACR_PB3_0] = 0x14440200;
         regs[PKTDEC_ACR_PB7_4] = 0x00001800;
-        assert(hdmirx_audio_fs(&d) == 48000);
+        assert(hdmirx_audio_fs(&d, NULL) == 48000);
         /* CTS=165000, N=6272 recovers 44.1 kHz, not a fallback. */
         regs[PKTDEC_ACR_PB3_0] = 0x88840200;
         regs[PKTDEC_ACR_PB7_4] = 0x00801800;
-        assert(hdmirx_audio_fs(&d) == 44100);
+        assert(hdmirx_audio_fs(&d, NULL) == 44100);
         regs[PKTDEC_ACR_PB3_0] = 0;
-        assert(hdmirx_audio_fs(&d) == 0);
+        assert(hdmirx_audio_fs(&d, NULL) == 0);
         break;
     case 4:
         hdmirx_audio_stop(&d);
@@ -290,6 +302,7 @@ int main(int argc, char **argv)
         assert(fifo_writes == 2 && d.audio_pre_state == 0 && queued_delay == 200);
         /* HBR's 768 kHz transport rate is invalid, leaving the stream armed. */
         source_audio(768000, 8, 9);
+        regs[PKT_2_INT_STATUS] = 0; /* Unconfirmed packet body. */
         d.audio_pre_state = 600;
         regs[AUDIO_FIFO_STATUS2] = 700;
         hdmirx_audio_work(&d.audio_work.work);
@@ -303,6 +316,8 @@ int main(int argc, char **argv)
         for (unsigned int i = 0; i < 3; i++)
             for (unsigned int valid = 0; valid < 2; valid++) {
                 source_audio(valid ? 96000 : 768000, 8, valid ? 1 : 9);
+                if (!valid)
+                    regs[PKT_2_INT_STATUS] = 0;
                 d.audio_fs = 44100;
                 d.audio_clkrate = 5644800;
                 d.audio_channels = 2;
@@ -384,6 +399,179 @@ int main(int argc, char **argv)
             assert(queued == runs && clock_calls == calls && !regs[GLOBAL_SWENABLE]);
         }
         break;
+    case 16: {
+        const u32 rates[] = { 44100, 48000, 96000 };
+        for (int from = 0; from < 3; from++)
+            for (int to = 0; to < 3; to++) {
+                hdmirx_audio_link(&d, false);
+                d.audio_fs = rates[from];
+                source_audio(rates[to], 2, 1);
+                regs[PKT_2_INT_STATUS] = PKTDEC_ACR_RCV_IRQ;
+                int calls = clock_calls;
+                hdmirx_audio_link(&d, true);
+                assert(clock_calls == calls + 1 && clock_rate == rates[to] * 128);
+                assert(d.audio_fs == rates[to] && queued_delay == 200);
+                hdmirx_audio_work(&d.audio_work.work);
+                assert(clock_calls == calls + 1);
+            }
+        break;
+    }
+    case 17:
+        /* A cached body alone is not evidence from the new connection. */
+        source_audio(96000, 8, 1);
+        regs[PKT_2_INT_STATUS] = 0;
+        hdmirx_audio_link(&d, true);
+        assert(clock_rate == 44100 * 128);
+        assert(d.audio_channels == 2 && regs[AUDIO_PROC_CONFIG0] == I2S_EN);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 1 && d.audio_fs == 44100);
+        regs[AUDIO_FIFO_STATUS2] = AFIFO_UNDERFLOW_ST;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 1 && fifo_writes == 4);
+        clock_error = -EIO;
+        hdmirx_audio_link(&d, true);
+        clock_error = 0;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 3 && clock_rate == 44100 * 128);
+        assert(d.audio_channels == 2 && regs[AUDIO_PROC_CONFIG0] == I2S_EN);
+        regs[AUDIO_FIFO_STATUS2] = 0;
+        source_audio(44100, 8, 1);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(d.audio_channels == 8 && (regs[AUDIO_PROC_CONFIG0] & SPEAKER_ALLOC_OVR_EN));
+        regs[PKT_2_INT_STATUS] = PKTDEC_ACR_RCV_IRQ;
+        source_audio(0, 2, 1);
+        hdmirx_audio_link(&d, true);
+        assert(clock_rate == 44100 * 128 && !d.audio_setup_pending);
+        break;
+    case 18:
+        source_audio(48000, 2, 1);
+        assert(!hdmirx_audio_setup(&d, 48000));
+        regs[AUDIO_FIFO_STATUS2] = 720;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 1 && d.audio_pre_state == 720);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 1);
+        regs[AUDIO_FIFO_STATUS2] = 730;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 2 && clock_rate == 6146765);
+        regs[AUDIO_FIFO_STATUS2] = AFIFO_OVERFLOW_ST;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 3 && clock_rate == 6144000 && !d.audio_pre_state);
+        regs[AUDIO_FIFO_STATUS2] = 720;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 3 && d.audio_pre_state == 720);
+        regs[AUDIO_FIFO_STATUS2] = 300;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 4 && clock_rate == 6141235);
+        regs[AUDIO_FIFO_STATUS2] = 0;
+        hdmirx_audio_work(&d.audio_work.work);
+        regs[AUDIO_FIFO_STATUS2] = 720;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 4 && d.audio_pre_state == 720);
+        break;
+    case 22:
+        d.audio_pre_state = 300;
+        source_audio(0, 2, 1);
+        hdmirx_audio_work(&d.audio_work.work);
+        source_audio(44100, 2, 1);
+        regs[AUDIO_FIFO_STATUS2] = 720;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!clock_calls && d.audio_pre_state == 720);
+        break;
+    case 23: {
+        struct hdmi_codec_daifmt fmt = {0};
+        struct hdmi_codec_params params = {48000};
+        source_audio(768000, 8, 9);
+        hdmirx_audio_link(&d, true);
+        expect_pending_at_drain = true;
+        for (int gap = 0; gap < 2; gap++) {
+            if (gap)
+                regs[PKT_2_INT_STATUS] = 0;
+            assert(!hdmirx_audio_hw_params(&dev, NULL, &fmt, &params));
+            assert(!clock_calls && !fifo_writes && !regs[GLOBAL_SWENABLE]);
+            assert(d.audio_wait_supported && d.audio_setup_pending && queued_delay == 1000);
+        }
+        source_audio(96000, 2, 1);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(clock_calls == 1 && d.audio_fs == 96000 && regs[GLOBAL_SWENABLE] == AUDIO_ENABLE);
+        break;
+    }
+    case 24:
+    case 25:
+        cable = scenario == 25;
+        if (cable)
+            source_audio(768000, 8, 9);
+        d.audio_suspended = true;
+        d.audio_running = false;
+        d.audio_lock = 0;
+        assert(!hdmirx_resume(&dev));
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!clock_calls && !queued && !fifo_writes && !regs[GLOBAL_SWENABLE]);
+        assert(hotplug == 1 && irqs == 15 && d.audio_streaming && !d.audio_running);
+        break;
+    case 26:
+        d.audio_lock = 0;
+        irqs = 15;
+        sleep_error = -EIO;
+        assert(hdmirx_suspend(&dev) == -EIO);
+        assert(irqs == 15 && !d.audio_suspended && hotplug == 1);
+        assert(d.edid_ready && !d.work_lock);
+        sleep_error = 0;
+        assert(!hdmirx_suspend(&dev));
+        power_error = -EIO;
+        assert(hdmirx_resume(&dev) == -EIO && d.audio_suspended && !irqs);
+        assert(!d.edid_ready && !d.work_lock);
+        assert(!hdmirx_suspend(&dev) && disables == 2);
+        power_error = 0;
+        assert(!hdmirx_resume(&dev) && irqs == 15 && !d.audio_suspended);
+        assert(d.edid_ready && !d.work_lock);
+        break;
+    case 19:
+    case 20:
+    case 21: {
+        regs[GLOBAL_SWENABLE] = AUDIO_ENABLE | 1U;
+        source_audio(0, 2, 1);
+        if (scenario == 19) {
+            source_audio(768000, 8, 9);
+            regs[PKT_2_INT_STATUS] = PKTDEC_ACR_RCV_IRQ;
+        } else if (scenario == 20) {
+            clock_error = -EIO;
+        }
+        hdmirx_audio_link(&d, true);
+        if (scenario == 19)
+            assert(clock_calls == 0 && fifo_writes == 0 && regs[GLOBAL_SWENABLE] == 1);
+        else
+            assert(clock_calls == 1 && fifo_writes == (scenario == 20 ? 0 : 2));
+        clock_error = 0;
+        int calls = clock_calls, writes = fifo_writes;
+        source_audio(768000, 8, 9);
+        regs[PKT_2_INT_STATUS] = PKTDEC_ACR_RCV_IRQ;
+        regs[AUDIO_FIFO_STATUS2] = AFIFO_OVERFLOW_ST;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(regs[GLOBAL_SWENABLE] == 1 && d.audio_running && d.audio_setup_pending);
+        assert(queued_delay == 1000 && clock_calls == calls && fifo_writes == writes);
+        assert(d.audio_fs == 44100 && d.audio_channels == 2);
+        source_audio(0, 2, 1);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(regs[GLOBAL_SWENABLE] == 1 && clock_calls == calls && fifo_writes == writes);
+        source_audio(48000, 2, 1);
+        regs[PKT_2_INT_STATUS] = 0;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(regs[GLOBAL_SWENABLE] == 1 && clock_calls == calls && fifo_writes == writes);
+        regs[PKT_2_INT_STATUS] = PKTDEC_ACR_RCV_IRQ;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(regs[GLOBAL_SWENABLE] == (AUDIO_ENABLE | 1U));
+        assert(!d.audio_setup_pending && d.audio_running && queued_delay == 200);
+        assert(clock_calls == calls + 1 && clock_rate == 6144000 && fifo_writes == writes + 2);
+        assert(d.audio_channels == 2 && !d.audio_wait_supported);
+        source_audio(768000, 8, 9);
+        hdmirx_audio_work(&d.audio_work.work);
+        expect_pending_at_drain = true;
+        hdmirx_audio_link(&d, false);
+        assert(!d.audio_running && !d.audio_setup_pending && !d.audio_wait_supported);
+        assert(regs[GLOBAL_SWENABLE] == 1);
+        break;
+    }
     case 12:
     case 13:
     case 14:
@@ -452,6 +640,16 @@ class AudioHelpers(unittest.TestCase):
         clock = additions("ceralive/0046-hdmirx-audio-clock-errors-and-rates.patch")
         lifecycle = additions("ceralive/0047-hdmirx-audio-worker-lifetime.patch")
         channels = additions("ceralive/0048-hdmirx-audio-channel-routing.patch")
+        retry = (ROOT / "ceralive/0063-hdmirx-audio-replug-retry.patch").read_text()
+        resume = (ROOT / "ceralive/0064-hdmirx-resume-irqs.patch").read_text()
+        replug = (ROOT / "ceralive/0065-hdmirx-replug-rate.patch").read_text()
+        baseline = (ROOT / "ceralive/0066-hdmirx-audio-clock-baseline.patch").read_text()
+        transport = (ROOT / "ceralive/0067-hdmirx-wait-supported-audio.patch").read_text()
+        validity = (ROOT / "ceralive/0068-hdmirx-audio-validity.patch").read_text()
+        power = (ROOT / "ceralive/0069-hdmirx-power-order.patch").read_text()
+        access = (ROOT / "ceralive/0072-hdmirx-powered-access.patch").read_text()
+        snapshots = (ROOT / "ceralive/0061-hdmirx-packet-snapshots.patch").read_text()
+        receipts = (ROOT / "ceralive/0073-hdmirx-packet-and-write-receipts.patch").read_text()
         table = re.search(r"\t32000,[^\n]+", clock)
         assert table is not None
         rate_table = "static const int hdmirx_supported_fs[] = {" + table.group() + "};\n"
@@ -467,11 +665,12 @@ class AudioHelpers(unittest.TestCase):
         ))
         source = PRELUDE + rate_table
         pm = (ROOT / "tests/fixtures/hdmirx-pm-before-0047.c.in").read_text()
+        pm_patches = (deltas[1], retry, resume, transport, validity, power, access)
         for text, name in (
             (upstream, "hdmirx_audio_closest_fs"),
             (upstream, "hdmirx_audio_fs"),
             (clock, "hdmirx_audio_set_fs"),
-            (lifecycle, "hdmirx_audio_stop"),
+            (pm, "hdmirx_audio_stop"),
             (channels, "hdmirx_audio_route"),
             (channels, "hdmirx_audio_channels"),
             (upstream, "hdmirx_audio_clk_ppm_inc"),
@@ -480,15 +679,33 @@ class AudioHelpers(unittest.TestCase):
             (upstream, "hdmirx_audio_setup"),
             (lifecycle, "hdmirx_audio_link"),
             (upstream, "hdmirx_audio_work"),
+            (upstream, "hdmirx_audio_hw_params"),
         ):
-            source += function((TREE / DRIVER).read_text() if TREE else text, name,
-                               deltas if not TREE and name in (
-                                   "hdmirx_audio_work", "hdmirx_audio_clk_ppm_inc",
-                                   "hdmirx_audio_setup",
-                               ) else ()) + "\n"
-        for name in ("hdmirx_enable_irq", "hdmirx_suspend", "hdmirx_resume"):
+            patches = ()
+            if name == "hdmirx_audio_channels":
+                patches = (snapshots, receipts)
+            if name == "hdmirx_audio_hw_params":
+                patches = (*deltas, transport)
+            if name in ("hdmirx_audio_work", "hdmirx_audio_clk_ppm_inc", "hdmirx_audio_setup"):
+                patches = deltas
+            if name in ("hdmirx_audio_link", "hdmirx_audio_work"):
+                patches += (retry,)
+            if name == "hdmirx_audio_link":
+                patches += (replug,)
+            if name == "hdmirx_audio_work":
+                patches += (baseline,)
+            if name in ("hdmirx_audio_fs", "hdmirx_audio_link", "hdmirx_audio_work"):
+                patches += (transport,)
+            if name in ("hdmirx_audio_link", "hdmirx_audio_work", "hdmirx_audio_hw_params"):
+                patches += (validity,)
+            if name == "hdmirx_audio_stop":
+                patches = pm_patches
+            helper = function((TREE / DRIVER).read_text() if TREE else text, name,
+                              () if TREE else patches)
+            source += helper.replace("void *data,", "void *data __attribute__((unused)),") + "\n"
+        for name in ("hdmirx_enable_irq", "hdmirx_resume", "hdmirx_suspend"):
             source += function((TREE / DRIVER).read_text() if TREE else pm, name,
-                               () if TREE else (deltas[1],)) + "\n"
+                               () if TREE else pm_patches) + "\n"
         # Compile the shutdown body without the unused codec argument, and
         # only the audio critical section of remove, before codec unregister.
         if TREE:
@@ -496,7 +713,7 @@ class AudioHelpers(unittest.TestCase):
             shutdown = function(driver, "hdmirx_audio_shutdown")
             remove = function(driver, "hdmirx_remove")
         else:
-            shutdown = function(upstream, "hdmirx_audio_shutdown", deltas)
+            shutdown = function(upstream, "hdmirx_audio_shutdown", (*deltas, validity))
             remove_hunk = deltas[1].split("@@ static void hdmirx_remove(", 1)[1]
             remove = "\n".join(line[1:] for line in remove_hunk.splitlines()[1:]
                                if line.startswith((" ", "+")))
@@ -564,6 +781,39 @@ class AudioHelpers(unittest.TestCase):
     def test_resume_refusal_without_cable_keeps_capture_idle(self) -> None:
         self.run_case(15)
 
+    def test_reconnect_uses_new_rate_before_enabling_audio(self) -> None:
+        self.run_case(16)
+
+    def test_reconnect_ignores_cached_or_invalid_rate(self) -> None:
+        self.run_case(17)
+
+    def test_clock_steering_needs_a_baseline_after_setup_and_fifo_reset(self) -> None:
+        self.run_case(18)
+
+    def test_reconnect_waits_out_hbr_then_recovers_pcm(self) -> None:
+        self.run_case(19)
+
+    def test_hbr_during_clock_retry_does_not_enable_old_rate(self) -> None:
+        self.run_case(20)
+
+    def test_hbr_after_fallback_disables_only_audio(self) -> None:
+        self.run_case(21)
+
+    def test_empty_fifo_invalidates_baseline_even_without_clock(self) -> None:
+        self.run_case(22)
+
+    def test_pcm_reconfiguration_preserves_confirmed_transport_wait(self) -> None:
+        self.run_case(23)
+
+    def test_successful_resume_without_cable_stays_idle(self) -> None:
+        self.run_case(24)
+
+    def test_resume_with_unsupported_replacement_stays_idle(self) -> None:
+        self.run_case(25)
+
+    def test_power_failure_does_not_nest_irq_disables(self) -> None:
+        self.run_case(26)
+
     def test_canonical_trailing_context_is_valid_mailbox(self) -> None:
         subprocess.run(["git", "apply", "--numstat",
                         str(ROOT / "patches/0044-hdmirx-audio-v4-3.patch")],
@@ -572,10 +822,19 @@ class AudioHelpers(unittest.TestCase):
 
 def verify_applied_tree(tree: Path) -> None:
     source = (tree / DRIVER).read_text()
+    plugin = function(source, "hdmirx_plugin")
+    assert plugin.index("PKTDEC_ACR_RCV_CLEAR") < plugin.index("hdmirx_hpd_ctrl(")
+    assert plugin.index("PKTDEC_AUDIF_RCV_CLEAR") < plugin.index("hdmirx_hpd_ctrl(")
     remove = function(source, "hdmirx_remove")
     assert remove.index("audio_removing = true") < remove.index("hdmirx_audio_stop(")
     assert remove.index("hdmirx_audio_stop(") < remove.index("platform_device_unregister(")
     edid = function(source, "hdmirx_set_edid")
+    probe = function(source, "hdmirx_probe")
+    assert probe.index("hdmirx_register_cec(") < probe.index("edid_ready = true")
+    assert edid.index("mutex_lock(&hdmirx_dev->work_lock)") < edid.index("!hdmirx_dev->edid_ready")
+    assert edid.index("!hdmirx_dev->edid_ready") < edid.index("hdmirx_write_edid(")
+    assert remove.index("scoped_guard(mutex, &hdmirx_dev->work_lock)") < remove.index("edid_ready = false")
+    assert remove.index("edid_ready = false") < remove.index("snps_hdmirx_cec_unregister(")
     assert edid.index("return -EBUSY") < edid.index("hdmirx_audio_link(")
     assert edid.index("hdmirx_audio_link(") < edid.index("disable_irq(")
     worker = function(source, "hdmirx_audio_work")

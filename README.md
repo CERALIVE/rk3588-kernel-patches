@@ -14,7 +14,7 @@ are preserved in the [agent contract index](docs/agents/README.md).
 | **Target kernel** | `v7.2` (`8d3ae59288f1e7d58d76558a6ee96d533bc5019f`) |
 | **Why that kernel** | Armbian rk3588 `bleedingedge` → `KERNEL_MAJOR_MINOR=7.2` — derived in [`docs/PREFLIGHT.md`](docs/PREFLIGHT.md). Armbian itself still points that branch at `tag:v7.2-rc7`; we pin the **final** release deliberately. |
 | **Boards** | Radxa Rock 5B+, Orange Pi 5+ (both `BOARDFAMILY=rockchip-rk3588`) |
-| **Status** | **43 active members across 62 slots**, gated by `scripts/apply.sh` on `v7.2`. Nine byte-verified members carry `rk3588-media-island v2026.9.5`, which closes an RGA job-lifecycle race that could corrupt memory under sustained composition load. Rock 5B+ `edge-test` qualification passed on 2026-09-19 (8 clean + 8 engine-restart cycles + a 300 s soak with encoder/decoder/RGA loaded, no kernel fault report) and the board was restored to production. |
+| **Status** | **54 active members across 73 slots**, gated by `scripts/apply.sh` on `v7.2`. Nine byte-verified members carry `rk3588-media-island v2026.9.5`, which closes an RGA job-lifecycle race that could corrupt memory under sustained composition load. Rock 5B+ `edge-test` qualification passed on 2026-09-19 (8 clean + 8 engine-restart cycles + a 300 s soak with encoder/decoder/RGA loaded, no kernel fault report) and the board was restored to production. |
 
 ## What's in the series
 
@@ -44,8 +44,8 @@ of the boot. It is **not** the fix for the RK3588 RGA2 SError: it was tested as
 a candidate for that crash and lost 2 of 2 eligible runs.
 
 Upstream's numbering is preserved verbatim, gap included. First-party,
-backported, and island patches continue the same counter. 43 members are active
-across 62 slots: `0004` was never published, and eighteen retired ordinals stay
+backported, and island patches continue the same counter. 54 members are active
+across 73 slots: `0004` was never published, and eighteen retired ordinals stay
 burned.
 
 | | Patch | Source | What it does |
@@ -92,6 +92,17 @@ burned.
 | `0060` | [HDMI shutdown](docs/REBASE-v7.2.md#hdmi-receiver-lifetime-and-delivery) | `ceralive/` | Use one hotplug queue and finish link setup before masking completion interrupts. |
 | `0061` | HDMI packet reads | `ceralive/` | Keep a packet header and its body together. |
 | `0062` | HDMI frame delivery | `ceralive/` | Qualify stable progressive RGB888 signals and revert to the original wait on faults. |
+| `0063` | HDMI audio reconnect | `ceralive/` | Retry failed clock setup while capture is active and the link is ready. |
+| `0064` | HDMI resume | `ceralive/` | Restore receiver interrupts even if audio setup fails. |
+| `0065` | HDMI reconnect rate | `ceralive/` | Prefer a valid clock packet from the new source before enabling audio. |
+| `0066` | HDMI clock tracking | `ceralive/` | Measure a baseline after setup or an empty FIFO before correcting the clock. |
+| `0067` | HDMI high-bitrate transport | `ceralive/` | Disable only audio on confirmed 768 kHz input and retry when a supported rate returns. |
+| `0068` | HDMI audio recovery | `ceralive/` | Ignore cached packets during retries and keep unsupported audio muted on reconfiguration. |
+| `0069` | HDMI power transitions | `ceralive/` | Recover from failed suspend, acknowledge PHY writes before waking callers and protect EDID changes. |
+| `0070` | HDMI buffer delivery | `ceralive/` | Flag damaged frames and restore the two-frame wait on clock mismatch or buffer starvation. |
+| `0071` | HDMI live dimensions | `ceralive/` | Require DMA progress for a live size change and check lock on every retry. |
+| `0072` | HDMI power failure | `ceralive/` | Keep hardware access closed after failed resume and avoid double shutdown. |
+| `0073` | HDMI channel and PHY state | `ceralive/` | Use stereo until channel information arrives and fence late write completions. |
 
 Which of these have an upstream counterpart, how far along it is, and what would
 have to be true before a patch can be dropped, is tracked per patch in
@@ -104,13 +115,13 @@ have to be true before a patch can be dropped, is tracked per patch in
 | `0044` | `backports/` | v4 3/4: shared RK3588 HDMI-IN card |
 | `0045` | `backports/` | v4 4/4: Orange Pi enablement |
 | `0046` | `ceralive/` | Clock-error propagation and LPCM rate validation |
-| `0047` | `ceralive/` | Drain before teardown, retry audio on replug and restore IRQs on resume |
+| `0047` | `ceralive/` | Separate capture intent from worker lifetime and drain before teardown |
 | `0048` | `ceralive/` | Channel routing, invalid-rate backoff and retained AVI IRQ definition |
 | `0049` | `ceralive/` | Rock family enablement and codec Kconfig closure |
 
 Current audio behavior is characterized off hardware by
 [`tests/test_hdmirx_audio_v4.py`](tests/test_hdmirx_audio_v4.py), which executes
-the extracted v4 helpers and worker with `0046`–`0048` applied:
+the extracted v4 helpers, PCM setup and worker with the audio changes through `0073` applied:
 
 - If the clock refuses setup on replug, an open capture retries full setup
   once per second using the recovered rate or the last accepted rate.
@@ -126,7 +137,7 @@ the extracted v4 helpers and worker with `0046`–`0048` applied:
   (CONTROL=1, wait 200–210 us, CONTROL=0), and clears `audio_pre_state`.
   Returning from eight channels to stereo clears the speaker-allocation override.
   Capture stays armed and the worker requeues after 200 ms.
-- FIFO underflow or overflow takes priority over format tracking. A valid
+- When audio is enabled, FIFO underflow or overflow takes priority over ordinary format tracking. A valid
   recovered rate updates the clock and routing before the same FIFO reset.
   With an invalid rate the FIFO still resets, but the stored rate, clock and
   channels stay unchanged; both paths requeue after 200 ms. If setting a valid
@@ -137,7 +148,15 @@ the extracted v4 helpers and worker with `0046`–`0048` applied:
   768 kHz transport rate is unsupported. Without a FIFO fault, an invalid
   recovered rate preserves the prior state, skips FIFO reset and clock steering,
   and backs off to 1000 ms while capture remains armed.
-- The 200 ms worker nudges the reference clock in ppm steps to balance the FIFO.
+- On reconnect an open capture uses a new supported rate if available.
+  Without usable clock data it starts at the previous rate. A received
+  768 kHz transport instead disables only audio. The worker checks once
+  per second until a supported rate returns, even if clock data disappears.
+  Reconfiguring the open stream preserves this wait. Resume checks cable
+  presence before enabling audio. This does not decode HBR or change the
+  initial ALSA open policy.
+- The first nonzero FIFO level after setup, restart or an empty reading sets a
+  baseline. The worker then nudges the reference clock in ppm steps.
   During ordinary tracking its next delay ranges from 200 to 500 ms, with
   30/50/250/450 ppm corrections when the fill offset exceeds 16/32/100/200
   respectively and continues moving away from the target. A refused clock

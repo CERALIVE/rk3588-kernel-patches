@@ -53,22 +53,61 @@ is disabled and no missed frame is reconstructed. The steady capture stall
 is a separate open problem. The changed kernel still needs physical checks
 for live queries during a gap, real mode changes, unplug and reconnect.
 
-## HDMI-RX audio recovery on v7.2 (2026-12-27)
+## HDMI-RX audio recovery on v7.2 (2026-12-28)
 
-First-party `0047` keeps capture intent separate from worker lifetime:
+Keep `0047` (worker lifetime) and `0048` (channel routing) unchanged.
+The two later fixes apply after `0062` and can be reviewed separately.
 
-* Device state and stop: the worker owns pending setup while armed. Clear
+* `0063`, device state and stop: the worker owns pending setup while armed. Clear
   it only after disarming and synchronously draining the worker.
-* Link and worker: a ready link with active capture arms work even on
+* `0063`, link and worker: a ready link with active capture arms work even on
   clock refusal. Retry full setup at most once per second, not FIFO
   steering on a disabled path. Success resumes the normal 200 ms tick.
-* Resume: only successful setup starts tracking directly. Restore CEC and
+* `0064`, resume: only successful setup starts tracking directly. Restore CEC and
   receiver IRQs before returning the audio error so the normal 110 ms
   hotplug check can rediscover the source. Keep controller errors fatal.
 
-Other `0047` offsets follow those changes. `0048` adjusts worker context
-and offsets only. Both omit obsolete C blob IDs. No imported payload,
-kernel pin, video timing or hardware qualification changed.
+Splitting these changes out of the draft leaves the applied v7.2 tree
+unchanged. No imported payload, kernel pin or hardware qualification changed.
+
+Subsequent first-party changes alter the driver:
+
+* `0065` clears only the ACR receipt before raising HPD. A new valid
+  packet supplies the first reconnect rate instead of waiting for the
+  worker. A cached body or unusable packet leaves the fallback unchanged.
+* `0066` uses the first nonzero FIFO reading as a baseline, not an
+  increase from zero. Existing thresholds and correction sizes still
+  apply once a trend is available.
+* `0067` distinguishes received 768 kHz transport (within 2 kHz) from
+  missing clock data at reconnect and in the worker. Keep audio off
+  through packet gaps until a supported rate permits full setup. Drain
+  before clearing this state on disconnect. This does not change video
+  enable bits or add support for decoding compressed audio.
+
+* `0068`: Require a received clock packet before adopting a recovered rate
+  on retry, FIFO recovery or ordinary tracking. An empty FIFO clears its
+  baseline even without a valid rate. Keep the unsupported transport wait
+  across PCM reconfiguration and check cable presence before resume setup.
+* `0069`: Roll back a failed sleep transition. Do not nest work and IRQ
+  disables after failed controller resume. Clear PHY status before waking
+  the waiter and serialize EDID access with the CEC adapter's lifetime.
+* `0070`: Mark a damaged frame as an error on completion, even if the
+  fault arrived before the idle interrupt. Preserve buffer rotation.
+  Require both buffers and a live clock within one tick of the configured
+  rate throughout qualification and delivery.
+* `0071`: While DMA runs, require a sequence advance before accepting a
+  changed size. A real mode change can stop DMA for reconfiguration.
+  Recheck lock on retries and reject zero totals before division.
+* `0072`: Close EDID before powering down. Reopen only after controller
+  setup. Fence register access and avoid disabling clocks and interrupts
+  twice on removal after a failed resume.
+* `0073`: Clear the audio InfoFrame receipt alongside ACR on reconnect.
+  Use stereo until current channel metadata arrives (RK3588 TRM Part 2,
+  `PKT_2_INT_STATUS` bit 13). Mask and drain a timed-out PHY write and
+  refuse subsequent writes until the next PHY reset.
+
+The helper tests simulate the packet and FIFO registers. They do not
+qualify physical reconnection, suspend or long-term synchronization.
 
 ## Type-C port 0 review revision on v7.2 (2026-12-16)
 

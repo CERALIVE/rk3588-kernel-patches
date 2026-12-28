@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Sat, 5 Sep 2026 14:00:00 +0000
-Subject: [PATCH 47/62] media: synopsys: hdmirx: drain audio work before link and device teardown
+Subject: [PATCH 47/73] media: synopsys: hdmirx: drain audio work before link and device teardown
 
 Serialize control paths; disarm and drain before HPD, clocks or codec removal.
 Reconciliation evidence: docs/UPSTREAM-STATUS.md.
@@ -21,9 +21,10 @@ to whoever actually submits it.
 
 ---
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 904a16b10..df89e4614 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-@@ -156,6 +156,13 @@ struct snps_hdmirx_dev {
+@@ -156,6 +156,12 @@ struct snps_hdmirx_dev {
  	u32 audio_fs;
  	int audio_pre_state;
  	bool audio_streaming;
@@ -31,13 +32,12 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
 +	bool audio_link_ready;
 +	bool audio_suspended;
 +	bool audio_removing;
-+	bool audio_setup_pending;
 +	/* Control paths serialize here; the worker never takes this lock. */
 +	struct mutex audio_lock;
  	struct mutex phy_rw_lock; /* to protect phy r/w configuration */
  	struct mutex stream_lock; /* to lock video stream capture */
  	struct mutex work_lock; /* to lock the critical section of hotplug event */
-@@ -660,10 +667,14 @@ static void hdmirx_interrupts_setup(struct snps_hdmirx_dev *hdmirx_dev, bool en)
+@@ -660,10 +666,14 @@ static void hdmirx_interrupts_setup(struct snps_hdmirx_dev *hdmirx_dev, bool en)
  	enable_irq(hdmirx_dev->hdmi_irq);
  }
  
@@ -52,7 +52,7 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
  	if (!hdmirx_dev->plugged)
  		return;
  
-@@ -751,6 +762,7 @@ static int hdmirx_set_edid(struct file *file, void *fh, struct v4l2_edid *edid)
+@@ -751,6 +761,7 @@ static int hdmirx_set_edid(struct file *file, void *fh, struct v4l2_edid *edid)
  	 * force a full plugout/HPD low sequence. On several tested devices,
  	 * leaving IRQs enabled or skipping plugout kept the old EDID cached.
  	 */
@@ -60,7 +60,7 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
  	disable_irq(hdmirx_dev->hdmi_irq);
  	disable_irq(hdmirx_dev->dma_irq);
  
-@@ -2543,6 +2555,7 @@ static void hdmirx_plugin(struct snps_hdmirx_dev *hdmirx_dev)
+@@ -2543,6 +2554,7 @@ static void hdmirx_plugin(struct snps_hdmirx_dev *hdmirx_dev)
  	hdmirx_interrupts_setup(hdmirx_dev, true);
  
  	hdmirx_dev->plugged = true;
@@ -68,7 +68,7 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
  }
  
  static void hdmirx_delayed_work_hotplug(struct work_struct *work)
-@@ -2882,6 +2895,14 @@ static void hdmirx_enable_irq(struct device *dev)
+@@ -2882,6 +2894,13 @@ static void hdmirx_enable_irq(struct device *dev)
  
  static int hdmirx_audio_setup(struct snps_hdmirx_dev *hdmirx_dev, u32 fs);
  
@@ -77,13 +77,12 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
 +	lockdep_assert_held(&hdmirx_dev->audio_lock);
 +	WRITE_ONCE(hdmirx_dev->audio_running, false);
 +	cancel_delayed_work_sync(&hdmirx_dev->audio_work);
-+	hdmirx_dev->audio_setup_pending = false;
 +}
 +
  static __maybe_unused int hdmirx_suspend(struct device *dev)
  {
  	struct snps_hdmirx_dev *hdmirx_dev = dev_get_drvdata(dev);
-@@ -2891,7 +2912,10 @@ static __maybe_unused int hdmirx_suspend(struct device *dev)
+@@ -2891,7 +2910,10 @@ static __maybe_unused int hdmirx_suspend(struct device *dev)
  	 * the audio path is restored and the worker re-armed from
  	 * resume() while a capture stream is active.
  	 */
@@ -95,39 +94,29 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
  
  	hdmirx_disable_irq(dev);
  
-@@ -2922,20 +2946,25 @@ static __maybe_unused int hdmirx_resume(struct device *dev)
+@@ -2922,13 +2944,19 @@ static __maybe_unused int hdmirx_resume(struct device *dev)
  	 * restart the worker; its rate change and FIFO error paths
  	 * resynchronize once the source delivers audio again.
  	 */
 -	if (READ_ONCE(hdmirx_dev->audio_streaming)) {
 +	mutex_lock(&hdmirx_dev->audio_lock);
 +	hdmirx_dev->audio_suspended = false;
-+	if (hdmirx_dev->audio_streaming && !hdmirx_dev->audio_removing) {
++	if (hdmirx_dev->audio_streaming) {
  		ret = hdmirx_audio_setup(hdmirx_dev, hdmirx_dev->audio_fs);
 -		if (ret)
--			return ret;
--		mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
--				 msecs_to_jiffies(200));
-+		if (!ret) {
-+			WRITE_ONCE(hdmirx_dev->audio_running, true);
-+			mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
-+					 msecs_to_jiffies(200));
++		if (ret) {
++			mutex_unlock(&hdmirx_dev->audio_lock);
+ 			return ret;
 +		}
++		WRITE_ONCE(hdmirx_dev->audio_running, true);
+ 		mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
+ 				 msecs_to_jiffies(200));
  	}
 +	mutex_unlock(&hdmirx_dev->audio_lock);
  
  	/* TODO restore CEC HW state */
  	enable_irq(hdmirx_dev->cec->irq);
- 
-+	/* Restore receiver IRQs and hotplug detection even if audio failed. */
- 	hdmirx_enable_irq(dev);
- 
--	return 0;
-+	return ret;
- }
- 
- static const struct dev_pm_ops snps_hdmirx_pm_ops = {
-@@ -3184,6 +3213,27 @@ static int hdmirx_audio_setup(struct snps_hdmirx_dev *hdmirx_dev, u32 fs)
+@@ -3184,6 +3212,24 @@ static int hdmirx_audio_setup(struct snps_hdmirx_dev *hdmirx_dev, u32 fs)
   * Periodic worker that locks the local audio clock to the source by keeping
   * the audio FIFO fill level close to its target, avoiding under/overflow.
   */
@@ -141,21 +130,18 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
 +		return;
 +
 +	hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, 0);
-+	if (!ready || !hdmirx_dev->audio_streaming)
-+		return;
-+
-+	/* Only the worker owns pending setup until the next synchronous drain. */
-+	hdmirx_dev->audio_setup_pending =
-+		hdmirx_audio_setup(hdmirx_dev, hdmirx_dev->audio_fs) != 0;
-+	WRITE_ONCE(hdmirx_dev->audio_running, true);
-+	mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
-+			 msecs_to_jiffies(hdmirx_dev->audio_setup_pending ? 1000 : 200));
++	if (ready && hdmirx_dev->audio_streaming &&
++	    !hdmirx_audio_setup(hdmirx_dev, hdmirx_dev->audio_fs)) {
++		WRITE_ONCE(hdmirx_dev->audio_running, true);
++		mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
++				 msecs_to_jiffies(200));
++	}
 +}
 +
  static void hdmirx_audio_work(struct work_struct *work)
  {
  	struct snps_hdmirx_dev *hdmirx_dev =
-@@ -3192,6 +3242,17 @@ static void hdmirx_audio_work(struct work_struct *work)
+@@ -3192,6 +3238,9 @@ static void hdmirx_audio_work(struct work_struct *work)
  	int cur, total, single;
  	u32 fifo, fs;
  
@@ -163,17 +149,9 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
 +		return;
 +
  	fs = hdmirx_audio_fs(hdmirx_dev);
-+	if (hdmirx_dev->audio_setup_pending) {
-+		/* Retry once per tick, before touching the disabled FIFO. */
-+		if (hdmirx_audio_setup(hdmirx_dev, fs ?: hdmirx_dev->audio_fs))
-+			delay = 1000;
-+		else
-+			hdmirx_dev->audio_setup_pending = false;
-+		goto out;
-+	}
  	fifo = hdmirx_readl(hdmirx_dev, AUDIO_FIFO_STATUS2);
  
-@@ -3223,7 +3284,7 @@ static void hdmirx_audio_work(struct work_struct *work)
+@@ -3223,7 +3272,7 @@ static void hdmirx_audio_work(struct work_struct *work)
  	 * the cancel_delayed_work_sync() callers (hw_params and
  	 * audio_shutdown).
  	 */
@@ -182,7 +160,7 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
  		queue_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
  				   msecs_to_jiffies(delay));
  }
-@@ -3240,12 +3301,20 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
+@@ -3240,12 +3289,20 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
  	if (fmt->fmt == HDMI_SPDIF)
  		return -EOPNOTSUPP;
  
@@ -204,7 +182,7 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
  
  	fs = hdmirx_audio_fs(hdmirx_dev);
  	if (!fs)
-@@ -3258,6 +3327,7 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
+@@ -3258,6 +3315,7 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
  		return ret;
  
  	WRITE_ONCE(hdmirx_dev->audio_streaming, true);
@@ -212,7 +190,7 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
  	mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
  			 msecs_to_jiffies(200));
  
-@@ -3269,8 +3339,11 @@ static void hdmirx_audio_shutdown(struct device *dev, void *data)
+@@ -3269,8 +3327,11 @@ static void hdmirx_audio_shutdown(struct device *dev, void *data)
  {
  	struct snps_hdmirx_dev *hdmirx_dev = dev_get_drvdata(dev);
  
@@ -225,7 +203,7 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
  	hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, 0);
  }
  
-@@ -3352,6 +3425,7 @@ static int hdmirx_probe(struct platform_device *pdev)
+@@ -3352,6 +3413,7 @@ static int hdmirx_probe(struct platform_device *pdev)
  	mutex_init(&hdmirx_dev->phy_rw_lock);
  	mutex_init(&hdmirx_dev->stream_lock);
  	mutex_init(&hdmirx_dev->work_lock);
@@ -233,7 +211,7 @@ diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/medi
  	raw_spin_lock_init(&hdmirx_dev->rst_lock);
  
  	init_completion(&hdmirx_dev->cr_read_done);
-@@ -3457,6 +3531,11 @@ static void hdmirx_remove(struct platform_device *pdev)
+@@ -3457,6 +3519,11 @@ static void hdmirx_remove(struct platform_device *pdev)
  	struct device *dev = &pdev->dev;
  	struct snps_hdmirx_dev *hdmirx_dev = dev_get_drvdata(dev);
  
