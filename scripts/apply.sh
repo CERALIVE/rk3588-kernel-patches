@@ -318,6 +318,7 @@ bash "${ROOT}/tests/hdmirx-shutdown.sh" .
 bash "${ROOT}/tests/hdmirx-dma.sh" .
 bash "${ROOT}/tests/hdmirx-start.sh" .
 bash "${ROOT}/tests/hdmirx-lifetime.sh" .
+bash "${ROOT}/tests/i2s-rx-start.sh" .
 bash "${ROOT}/tests/typec-idle-pm.sh" drivers/usb/dwc3/core.c
 bash "${ROOT}/tests/fusb302-rx.sh" drivers/usb/typec/tcpm "${KERNEL_TAG}"
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 18:50:00 +0000
-Subject: [PATCH 82/82] media: synopsys: hdmirx: listen for video after initial signal timeout
+Subject: [PATCH 82/83] media: synopsys: hdmirx: listen for video after initial signal timeout
 
 A powered source can start video after the acquisition window.
 Keep a configured receiver listening for lock changes without

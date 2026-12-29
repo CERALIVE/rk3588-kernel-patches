@@ -118,7 +118,7 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
 # Type-C: default Rp, idle PM and the FUSB302 RX backport with local bookends.
-SERIES_TOTAL = 82
+SERIES_TOTAL = 83
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -1760,6 +1760,20 @@ SERIES += (
             "A powered source can start video after the acquisition window.",
             "Keep a configured receiver listening for lock changes without",
             "polling. Do not make capture ready until lock succeeds.",
+        ),
+    ),
+    Patch(
+        filename="0083-i2s-rx-start.patch",
+        ordinal=83,
+        subject="ASoC: rockchip: verify RX FIFO before enabling RK3588 capture DMA",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Tue, 29 Dec 2026 23:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "The external clock can stop during RX clear. On capture-only",
+            "ports, finish any pending clear and flush residual words before",
+            "allowing DMA requests. Reject an unconfirmed start.",
         ),
     ),
 )

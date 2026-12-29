@@ -236,7 +236,7 @@ changes (`0060` through `0062`) and audio reconnect and resume fixes
 (`0063` through `0068`), power ordering, buffer integrity and timing progress
 (`0069` through `0071`), powered access and packet receipts (`0072` and
 `0073`), plus audio, buffer, startup, link, lifetime and format fixes (`0074`
-through `0082`), that yields **63 active members across 82 slots**.
+through `0082`) and I2S capture start (`0083`), that yields **64 active members across 83 slots**.
 `SERIES_TOTAL` is the slot ceiling, never the
 member count, and retirement never shrinks it.
 

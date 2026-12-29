@@ -131,6 +131,10 @@ Subsequent first-party changes alter the driver:
   live color range changes in a worker before notifying clients.
 * `0082`: After a no-signal timeout on a powered source, keep HPD high
   and listen for lock interrupts. Hardware setup failures remain bounded.
+* `0083` (December 29): In the Rockchip I2S/TDM driver, wait for RX clear,
+  flush a nonempty FIFO once and verify zero level. Propagate errors from
+  the independent capture trigger before enabling DMA requests. Leave
+  playback, shared-clock starts and HDMI codec routing unchanged.
 
 The helper tests simulate the packet and FIFO registers. They do not
 qualify physical reconnection, suspend or long-term synchronization.
