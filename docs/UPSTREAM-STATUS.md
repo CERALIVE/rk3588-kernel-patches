@@ -12,6 +12,7 @@ colorimetry, and the HDMI-RX audio v4 backport plus its four first-party deltas
 `0083` was retired on 2026-12-30. It checked only new capture starts.
 `0084` handles HDMI audio return on retained capture (2026-12-30, local source comparison).
 `0085` backports the mainline I2S pending-clear fix (2026-12-30).
+`0086` and `0087` allow probing before the external clock starts (2026-12-30).
 **Previous full sweep:** 2026-08-08, at the `v7.1.7` base.
 **Collabora window check, 2026-09-06 (2026-08-29 → 2026-09-06):** the
 `notes-for-rockchip-3588` GitLab commit API listed ten commits in the window and
@@ -181,7 +182,7 @@ a verified row from a skipped one.
 
 ## Current series members
 
-The active series now has 65 members across 85 slots. Ten standalone-rkvenc
+The active series now has 67 members across 87 slots. Ten standalone-rkvenc
 members moved byte-unchanged to `retired/` after `rk3588-media-island v2026.9.0`
 re-expressed their intent as maintained source and permanent tests. The nine
 island rows name the release components; their exact tag, commit and asset digest
@@ -256,6 +257,8 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0082` Late HDMI signal | `ceralive/` | `first-party-no-upstream` | Retire when timeout and lock loss both allow reacquisition without a new cable event | 2026-12-30 | Local v7.2 check. Renew retries on rearm and sample an already-high signal once |
 | `0084` HDMI retained capture | `ceralive/` | `first-party-no-upstream` | Retire when retained PCM regains frame alignment on clock return without user intervention | 2026-12-30 | Local v7.2 inspection only. Hardware pending |
 | `0085` I2S pending clear | `backports/` | `merged@7.4` | Retire when the base includes the consumer STOP and PREPARE change | 2026-12-30 | Tim Surber, `6a4f9e7cf13ecbcc45ece48c7a0ce164feb120eb`, [posting](https://lore.kernel.org/r/20261111215125.3560398-1-me@timsurber.de) |
+| `0086` Audio before link | `ceralive/` | `first-party-no-upstream` | Retire when the receiver accepts a disconnected probe and starts retained capture on lock | 2026-12-30 | Local v7.2 comparison. Retains 0047 shutdown guarantees |
+| `0087` Deferred RX | `ceralive/` | `first-party-no-upstream` | Retire when a receive-only consumer can prepare without a clock and safely start after clear | 2026-12-30 | Local v7.2 comparison against 0085 |
 <!-- current-series: end -->
 
 ## FUSB302 screening

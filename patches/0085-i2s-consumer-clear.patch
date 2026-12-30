@@ -1,7 +1,7 @@
 From 6a4f9e7cf13ecbcc45ece48c7a0ce164feb120eb Mon Sep 17 00:00:00 2001
 From: Tim Surber <me@timsurber.de>
 Date: Wed, 11 Nov 2026 22:51:20 +0100
-Subject: [PATCH 85/85] ASoC: rockchip: i2s-tdm: Don't reset a pending clear in consumer mode
+Subject: [PATCH 85/87] ASoC: rockchip: i2s-tdm: Don't reset a pending clear in consumer mode
 
 commit 6a4f9e7cf13ecbcc45ece48c7a0ce164feb120eb upstream.
 

@@ -1,0 +1,39 @@
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -4130,8 +4130,6 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
+ 		return -ENODEV;
+ 	if (hdmirx_dev->audio_suspended)
+ 		return -EHOSTDOWN;
+-	if (!hdmirx_dev->audio_link_ready)
+-		return -ENOLINK;
+ 
+ 	/*
+ 	 * Stop the worker before touching the shared audio state; it is
+@@ -4139,9 +4137,16 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
+ 	 */
+ 	WRITE_ONCE(hdmirx_dev->audio_streaming, false);
+ 	hdmirx_audio_stop(hdmirx_dev);
++	fallback = hparms && hparms->sample_rate ? hparms->sample_rate : 48000;
++	if (!hdmirx_dev->audio_link_ready) {
++		/* A profile probe needs no samples. Link work starts the clock. */
++		hdmirx_dev->audio_fs = fallback;
++		WRITE_ONCE(hdmirx_dev->audio_streaming, true);
++		return 0;
++	}
++
+ 	hdmirx_audio_disable(hdmirx_dev);
+ 
+ 	fs = hdmirx_audio_source_fs(hdmirx_dev);
+-	fallback = hparms && hparms->sample_rate ? hparms->sample_rate : 48000;
+ 	if (!fs && hdmirx_dev->audio_wait_supported) {
+ 		/* Seed the reconnect fallback before the first successful setup. */
+@@ -4158,6 +4163,8 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
+ 		return ret;
+ 
+ arm:
++	if (hdmirx_dev->capture_xrun && signal_not_lock(hdmirx_dev))
++		hdmirx_dev->audio_realign = true;
+ 	WRITE_ONCE(hdmirx_dev->audio_streaming, true);
+ 	WRITE_ONCE(hdmirx_dev->audio_running, true);
+ 	mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,

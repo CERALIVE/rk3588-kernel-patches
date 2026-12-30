@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 18:37:00 +0000
-Subject: [PATCH 81/85] media: synopsys: hdmirx: respect NV24 padding and refresh color range
+Subject: [PATCH 81/87] media: synopsys: hdmirx: respect NV24 padding and refresh color range
 
 Use twice the padded luma stride for contiguous NV24 chroma.
 Recheck color range in process context without restarting DMA.

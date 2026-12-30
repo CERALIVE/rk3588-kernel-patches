@@ -280,6 +280,68 @@ int main(int argc, char **argv)
     struct hdmi_codec_daifmt i2s = {0};
     struct hdmi_codec_params request = {48000};
     switch (scenario) {
+    case 38:
+        /* ACP configures and closes. A real reader may stay open instead. */
+        d.audio_streaming = d.audio_running = false;
+        d.capture_xrun = &xrun;
+        cable = false;
+        source_audio(96000, 8, 1); /* stale packet from the previous link */
+        assert(!hdmirx_audio_hw_params(&dev, NULL, &i2s, &request));
+        assert(d.audio_streaming && !d.audio_running && !d.audio_setup_pending);
+        assert(d.audio_fs == 48000 && !clock_calls && !fifo_writes && !queued);
+        shutdown_audio(&dev);
+        assert(!d.audio_streaming && !d.capture_xrun);
+        cable = true;
+        hdmirx_audio_link(&d, true);
+        assert(!clock_calls && !queued && !requests);
+        hdmirx_audio_link(&d, false);
+        d.capture_xrun = &xrun;
+        request.sample_rate = 44100;
+        assert(!hdmirx_audio_hw_params(&dev, NULL, &i2s, &request));
+        request.sample_rate = 48000;
+        assert(!hdmirx_audio_hw_params(&dev, NULL, &i2s, &request));
+        assert(d.audio_fs == 48000 && !clock_calls && !queued);
+        regs[PKT_2_INT_STATUS] = 0;
+        hdmirx_audio_link(&d, true);
+        assert(d.audio_running && clock_rate == 48000 * 128 && queued == 1);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!requests);
+        source_audio(48000, 2, 1);
+        regs[AUDIO_FIFO_STATUS2] = HDMIRX_AUDIO_INIT_STATE;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!requests);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(requests == 1 && pending);
+        shutdown_audio(&dev);
+        assert(!pending && !d.audio_running && !d.capture_xrun);
+        break;
+    case 39:
+        d.audio_streaming = d.audio_running = false;
+        d.audio_removing = true;
+        assert(hdmirx_audio_hw_params(&dev, NULL, &i2s, &request) == -ENODEV);
+        d.audio_removing = false;
+        d.audio_suspended = true;
+        assert(hdmirx_audio_hw_params(&dev, NULL, &i2s, &request) == -EHOSTDOWN);
+        assert(!d.audio_streaming && !d.audio_running && !queued && !drains);
+        assert(!clock_calls && !fifo_writes && !requests);
+        break;
+    case 40:
+        /* Initial 5 V does not imply clock lock. No second plug IRQ. */
+        d.audio_streaming = d.audio_running = false;
+        d.capture_xrun = &xrun;
+        d.audio_link_ready = true;
+        unlocked = true;
+        assert(!hdmirx_audio_hw_params(&dev, NULL, &i2s, &request));
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!requests);
+        source_audio(48000, 2, 1);
+        regs[AUDIO_FIFO_STATUS2] = HDMIRX_AUDIO_INIT_STATE;
+        unlocked = false;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!requests);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(requests == 1 && pending);
+        break;
     case 37:
         d.capture_xrun = &xrun;
         d.audio_link_ready = true;
@@ -983,6 +1045,7 @@ class AudioHelpers(unittest.TestCase):
         recovery_path = "ceralive/0074-hdmirx-audio-recovery.patch"
         recovery = (ROOT / recovery_path).read_text()
         reconnect = (ROOT / "ceralive/0084-hdmirx-reconnect-xrun.patch").read_text()
+        clockless = (ROOT / "ceralive/0086-hdmirx-clockless-open.patch").read_text()
         new_helpers = additions(recovery_path)
         table = re.search(r"\t32000,[^\n]+", clock)
         assert table is not None
@@ -1041,6 +1104,8 @@ class AudioHelpers(unittest.TestCase):
                 patches += (recovery,)
             if name in ("hdmirx_audio_link", "hdmirx_audio_stop", "hdmirx_audio_work"):
                 patches += (reconnect,)
+            if name == "hdmirx_audio_hw_params":
+                patches += (clockless,)
             helper = function((TREE / DRIVER).read_text() if TREE else text, name,
                               () if TREE else patches)
             source += helper.replace("void *data,", "void *data __attribute__((unused)),") + "\n"
@@ -1204,6 +1269,15 @@ static void hdmirx_delayed_work_hotplug(struct work_struct *work)
 
     def test_signal_returns_with_5v_and_pcm_retained_without_hotplug(self) -> None:
         self.run_case(37)
+
+    def test_no_link_probe_close_and_retained_open_receive_on_arrival(self) -> None:
+        self.run_case(38)
+
+    def test_no_link_does_not_override_removal_or_suspend(self) -> None:
+        self.run_case(39)
+
+    def test_initial_5v_without_lock_recovers_without_another_plug(self) -> None:
+        self.run_case(40)
 
     def test_canonical_trailing_context_is_valid_mailbox(self) -> None:
         subprocess.run(["git", "apply", "--numstat",

@@ -237,7 +237,8 @@ changes (`0060` through `0062`) and audio reconnect and resume fixes
 (`0069` through `0071`), powered access and packet receipts (`0072` and
 `0073`), plus audio, buffer, startup, link, lifetime and format fixes (`0074`
 through `0082`), retired `0083`, retained capture recovery (`0084`) and
-pending clear handling (`0085`), that yields **65 active members across 85 slots**.
+pending clear handling (`0085`) and clockless open (`0086`, `0087`),
+that yields **67 active members across 87 slots**.
 `SERIES_TOTAL` is the slot ceiling, never the
 member count, and retirement never shrinks it.
 

@@ -154,6 +154,12 @@ Subsequent first-party changes alter the driver:
   for the v7.2 DAI operations table. The added prepare line is unchanged.
   This is separate from the retained capture case. See [the two
   scenarios](I2S-RX-START.md).
+* `0086`: Supersede only the no-link rejection in `0047`. Drain the old
+  request before remembering a new rate, without scheduling clock work
+  on an absent input. Arm `0084` if power is present before lock.
+* `0087`: Keep the imported `0085` intact. After the bounded clear wait,
+  allow receive-only consumers to defer hardware start until RX clear
+  completes. Serialize the decision with STOP and drain before power-off.
 
 The helper tests simulate the packet and FIFO registers. They do not
 qualify physical reconnection, suspend or long-term synchronization.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 11:02:00 +0000
-Subject: [PATCH 70/85] media: synopsys: hdmirx: report damaged capture buffers
+Subject: [PATCH 70/87] media: synopsys: hdmirx: report damaged capture buffers
 
 Return a failed frame as an error without losing the next
 buffer. Restore the lock wait on starvation or an applied

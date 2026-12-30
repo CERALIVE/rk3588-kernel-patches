@@ -1,10 +1,68 @@
 # RK3588 HDMI stereo capture start (PARTIAL)
 
-The active series uses `0084` for a retained stream and `0085` for
-stop followed by a new start. `0083` is retired. Neither active fix
-has been confirmed on this board.
+The active series uses `0084` for a retained stream, `0085` for a
+pending clear and `0086`/`0087` for opening before the source arrives.
+`0083` is retired.
 
-## Capture across clock loss (0084, revised hardware check pending)
+## Open without a signal (0086 and 0087, board check pending)
+
+An unplugged input still supports stereo. `0086` changes only the
+no-link decision from `0047`: after the synchronous drain it remembers
+the requested rate and stream, but does not read stale packets, start
+the receiver clock or schedule the worker. Closing the probe drops
+the request. A retained stream starts on link arrival. If 5 V was
+already present but the signal was unlocked, arm the same one-shot
+recovery as for a reconnect. Removal, suspension, unsupported transport
+and actual clock configuration failures are not successful probes.
+
+ALSA's `snd_pcm_hw_params()` also calls prepare. A previous stop with
+no clock can leave RX clear pending, so fixing the receiver alone does
+not suffice. `0087` keeps `0085`'s 100 ms wait. After timeout only an
+independent, externally clocked receive-only port can prepare with a
+readable clear register. START checks the register without sleeping.
+If still pending, the DMA descriptor waits with RX requests disabled.
+One work item checks every 50 ms until clear completes or STOP wins.
+The transfer lock serializes this with STOP. Suspend drains the work
+before clock gating and removal disables it synchronously. Shared-clock,
+duplex and provider paths retain the normal timeout.
+
+### What a client observes
+
+* PipeWire 1.4.2 ACP `alsa-mixer.c` checks the input mapping with
+  `mapping_open_pcm`. `alsa-util.c` tries `snd_pcm_hw_params`. Failure
+  can remove the stereo mapping for the lifetime of the card. A probe
+  need not start capture or receive a frame.
+* PipeWire 1.4.2 `alsa-pcm.c`: a driving source short of frames returns
+  `-EAGAIN` from `alsa_read_sync` and waits for the next wakeup. An
+  unlinked follower short of data sets `max_read` to zero and
+  `spa_alsa_skip` supplies zeros. This is not a hardware clock. A
+  `RUNNING` PCM or an idle node alone proves neither error nor progress.
+* Linux v7.2 `sound/core/pcm_lib.c`: nonblocking reads without available
+  frames return `-EAGAIN`. Blocking reads wait. With ordinary period
+  wakeups the default timeout is the larger of 100 ms and 1.1 buffer
+  durations, then `-EIO`; no-period-wakeup can wait indefinitely.
+  An XRUN wakes reads with `-EPIPE`. The driver does not synthesize audio.
+* GStreamer 1.26.2 `gstalsasrc.c` uses blocking reads. It retries
+  `-EAGAIN`, prepares on `-EPIPE`, and reports a skipped period for
+  `-EIO` without promising zeroed samples. `pipewiresrc` 1.4.2 waits
+  for buffers unless flushing or in error; a clocked follower can
+  instead deliver silence. Never infer a valid source from silence.
+
+### No-signal boot gate
+
+Use the stock userspace profile and no discovery workaround. Boot with
+HDMI absent. Before connecting, require the real stereo input, both
+ports and an enumerated HDMIIN card, not a generic picker row. Keep
+the engine idle for at least 15 minutes. Sample PID and process birth,
+open descriptors, threads, capture stream counts and node state every
+30 seconds. Reject a restart, accumulating handles or streams, a node
+in error, or failed links. Do not force a profile, reprobe or restart
+services. Connect a known stereo source, confirm advancing hardware and
+real samples on the same input, then start and stop normally. Reject
+a Start-time reprobe. Repeat without clock after one capture stop to
+cover pending clear. Record failures and restore the matched stock set.
+
+## Capture across clock loss (0084)
 
 On the Orange Pi, the HDMIIN source had a zero suspend timeout. With no
 clients its PipeWire node could say idle while ALSA remained RUNNING.
@@ -26,6 +84,12 @@ The first combined trial still reversed on four of ten retained PipeWire
 returns and the first direct ALSA return. The hardware trigger did not
 change. Reopening only capture corrected all five. That sample evidence
 does not establish which callbacks ran.
+
+With the revised worker, a retained direct ALSA reader recovered on
+10/10 returns on each of two Orange Pi boots, without a classified
+reversal. One window on each boot remained uncertain. Playback resumed
+after video lock. These checks preceded `0086` and `0087` and do not
+qualify no-signal boot, PipeWire or continuous program audio.
 
 With 5 V present, `process_signal_change()` can schedule resolution work
 that restores lock without entering `hdmirx_audio_link()` at all.
@@ -75,7 +139,8 @@ The model checks a missing bit clock at STOP, return after 11 ms,
 timeout and later recovery, direction masks and provider reset.
 On hardware, close a capture after removing audio, try one open with
 no clock, then restore audio and check two new opens. A timeout with
-no clock is expected if clear is pending. Once the clock returns, require
+no clock was expected on `0085` alone if clear was pending. With `0087`
+the receive-only port must prepare instead. Once the clock returns, require
 an advancing hardware pointer and real audio, not just a RUNNING label.
 
 ### Retained-open comparison

@@ -118,7 +118,7 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
 # Type-C: default Rp, idle PM and the FUSB302 RX backport with local bookends.
-SERIES_TOTAL = 85
+SERIES_TOTAL = 87
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -1799,6 +1799,36 @@ SERIES += (
                 "Link: https://patch.msgid.link/20261111215125.3560398-1-me@timsurber.de",
                 "Signed-off-by: Mark Brown <broonie@kernel.org>",
             ),
+        ),
+    ),
+    Patch(
+        filename="0086-hdmirx-clockless-open.patch",
+        ordinal=86,
+        subject="media: synopsys: hdmirx: accept capture parameters before link",
+        provenance=NULL_OID,
+        author="Andres Cera <Andres.cera@hotmail.com>",
+        date="Wed, 30 Dec 2026 15:30:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "An absent source does not mean the capture card is missing.",
+            "Remember the requested rate without consulting stale packets.",
+            "Start receiver audio on link arrival and recover retained PCM",
+            "after stable lock, even when power preceded the video signal.",
+        ),
+    ),
+    Patch(
+        filename="0087-i2s-defer-clockless-rx.patch",
+        ordinal=87,
+        subject="ASoC: rockchip: i2s-tdm: defer receive start until clear completes",
+        provenance=NULL_OID,
+        author="Andres Cera <Andres.cera@hotmail.com>",
+        date="Wed, 30 Dec 2026 15:31:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A previous stop may have left RX clear pending without a bit",
+            "clock. Allow a receive-only consumer to prepare, but do not",
+            "enable RX DMA requests until clear completes. Serialize a",
+            "delayed start with STOP and drain work before removing power.",
         ),
     ),
 )

@@ -1,0 +1,137 @@
+diff --git a/sound/soc/rockchip/rockchip_i2s_tdm.c b/sound/soc/rockchip/rockchip_i2s_tdm.c
+--- a/sound/soc/rockchip/rockchip_i2s_tdm.c
++++ b/sound/soc/rockchip/rockchip_i2s_tdm.c
+@@ -15,6 +15,7 @@
+ #include <linux/regmap.h>
+ #include <linux/reset.h>
+ #include <linux/spinlock.h>
++#include <linux/workqueue.h>
+ #include <sound/dmaengine_pcm.h>
+ #include <sound/pcm_params.h>
+ 
+@@ -67,6 +68,8 @@ struct rk_i2s_tdm_dev {
+ 	unsigned int i2s_sdos[CH_GRP_MAX];
+ 	int refcount;
+ 	spinlock_t lock; /* xfer lock */
++	struct delayed_work rx_work;
++	bool rx_waiting;
+ 	bool has_playback;
+ 	bool has_capture;
+ 	struct snd_soc_dai_driver *dai;
+@@ -127,6 +130,7 @@ static int i2s_tdm_runtime_suspend(struct device *dev)
+ {
+ 	struct rk_i2s_tdm_dev *i2s_tdm = dev_get_drvdata(dev);
+ 
++	cancel_delayed_work_sync(&i2s_tdm->rx_work);
+ 	regcache_cache_only(i2s_tdm->regmap, true);
+ 	i2s_tdm_disable_unprepare_mclk(i2s_tdm);
+ 
+@@ -359,6 +363,60 @@ static void rockchip_snd_rxctrl(struct rk_i2s_tdm_dev *i2s_tdm, int on)
+ 	}
+ }
+ 
++static bool rockchip_rx_can_wait(struct rk_i2s_tdm_dev *i2s)
++{
++	return i2s->has_capture && !i2s->has_playback &&
++	       !i2s->is_master_mode && !i2s->clk_trcm;
++}
++
++/* The DMA descriptor is submitted, but RX requests must wait for clear. */
++static int rockchip_rx_try_start(struct rk_i2s_tdm_dev *i2s)
++{
++	unsigned int val;
++	int ret;
++
++	ret = regmap_read(i2s->regmap, I2S_CLR, &val);
++	if (ret)
++		return ret;
++	i2s->rx_waiting = !!(val & I2S_CLR_RXC);
++	if (i2s->rx_waiting)
++		queue_delayed_work(system_freezable_wq, &i2s->rx_work,
++				   msecs_to_jiffies(50));
++	else
++		rockchip_snd_rxctrl(i2s, 1);
++	return 0;
++}
++
++static void rockchip_rx_work(struct work_struct *work)
++{
++	struct rk_i2s_tdm_dev *i2s =
++		container_of(to_delayed_work(work), struct rk_i2s_tdm_dev, rx_work);
++
++	guard(spinlock_irqsave)(&i2s->lock);
++	if (i2s->rx_waiting && rockchip_rx_try_start(i2s))
++		queue_delayed_work(system_freezable_wq, &i2s->rx_work,
++				   msecs_to_jiffies(50));
++}
++
++static int rockchip_rx_trigger(struct rk_i2s_tdm_dev *i2s, bool start)
++{
++	if (!rockchip_rx_can_wait(i2s)) {
++		rockchip_snd_rxctrl(i2s, start);
++		return 0;
++	}
++	guard(spinlock_irqsave)(&i2s->lock);
++	if (start)
++		return rockchip_rx_try_start(i2s);
++
++	if (i2s->rx_waiting) {
++		i2s->rx_waiting = false;
++		cancel_delayed_work(&i2s->rx_work);
++	} else {
++		rockchip_snd_rxctrl(i2s, start);
++	}
++	return 0;
++}
++
+ static int rockchip_i2s_tdm_set_fmt(struct snd_soc_dai *cpu_dai,
+ 				    unsigned int fmt)
+ {
+@@ -775,7 +833,7 @@ static int rockchip_i2s_tdm_trigger(struct snd_pcm_substream *substream,
+ 		if (i2s_tdm->clk_trcm)
+ 			rockchip_snd_txrxctrl(substream, dai, 1);
+ 		else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+-			rockchip_snd_rxctrl(i2s_tdm, 1);
++			return rockchip_rx_trigger(i2s_tdm, true);
+ 		else
+ 			rockchip_snd_txctrl(i2s_tdm, 1);
+ 		break;
+@@ -785,7 +843,7 @@ static int rockchip_i2s_tdm_trigger(struct snd_pcm_substream *substream,
+ 		if (i2s_tdm->clk_trcm)
+ 			rockchip_snd_txrxctrl(substream, dai, 0);
+ 		else if (substream->stream == SNDRV_PCM_STREAM_CAPTURE)
+-			rockchip_snd_rxctrl(i2s_tdm, 0);
++			return rockchip_rx_trigger(i2s_tdm, false);
+ 		else
+ 			rockchip_snd_txctrl(i2s_tdm, 0);
+ 		break;
+@@ -819,6 +877,10 @@ static int rockchip_i2s_tdm_prepare(struct snd_pcm_substream *substream,
+ 	 */
+ 	ret = regmap_read_poll_timeout(i2s_tdm->regmap, I2S_CLR, val,
+ 				       !(val & clr), 1000, 100000);
++	/* A receive-only consumer can remain open until its source appears. */
++	if (ret == -ETIMEDOUT && clr == I2S_CLR_RXC && rockchip_rx_can_wait(i2s_tdm))
++		return regmap_read(i2s_tdm->regmap, I2S_CLR, &val);
++
+ 	if (ret)
+ 		dev_err_ratelimited(i2s_tdm->dev,
+ 				    "clear still pending (%#x), no bit clock?\n",
+@@ -1288,6 +1350,7 @@ static int rockchip_i2s_tdm_probe(struct platform_device *pdev)
+ 	i2s_tdm->dev = &pdev->dev;
+ 
+ 	spin_lock_init(&i2s_tdm->lock);
++	INIT_DELAYED_WORK(&i2s_tdm->rx_work, rockchip_rx_work);
+ 	i2s_tdm->soc_data = device_get_match_data(&pdev->dev);
+ 	i2s_tdm->frame_width = 64;
+ 
+@@ -1437,7 +1500,10 @@ err_disable_hclk:
+ 
+ static void rockchip_i2s_tdm_remove(struct platform_device *pdev)
+ {
++	struct rk_i2s_tdm_dev *i2s = dev_get_drvdata(&pdev->dev);
++
++	disable_delayed_work_sync(&i2s->rx_work);
+ 	if (!pm_runtime_status_suspended(&pdev->dev))
+ 		i2s_tdm_runtime_suspend(&pdev->dev);
+ 
+ 	pm_runtime_disable(&pdev->dev);

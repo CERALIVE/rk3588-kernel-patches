@@ -83,6 +83,7 @@ Read the [full CI contract](docs/agents/ci.md) and workflow for candidate-matrix
 - Never restore ASoC callbacks/control mutex use in the audio worker; preserve RK3588 HDMI-IN and both boards' DT wiring.
 - Keep audio reconnect and resume fixes separate from the original worker and channel patches. See `docs/REBASE-v7.2.md`.
 - Test consumer clock return with `tests/i2s-clock-return.sh`. Keep 0083 in the archive only. See `docs/I2S-RX-START.md`.
+- Keep clockless profile setup separate from sample delivery. Test delayed RX against STOP and unplug before board qualification.
 - Keep capture XRUN work in hdmi-codec. Run `tests/test_hdmirx_audio_v4.py --tree TREE` via Python for reconnect and teardown.
 - Preserve the distinction between missing clock data and confirmed unsupported HDMI transport. See `tests/test_hdmirx_audio_v4.py`.
 - Verify late signal and lost lock on the applied receiver with `tests/test-link-recovery.sh`.

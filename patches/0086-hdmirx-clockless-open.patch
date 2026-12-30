@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <Andres.cera@hotmail.com>
+Date: Wed, 30 Dec 2026 15:30:00 +0000
+Subject: [PATCH 86/87] media: synopsys: hdmirx: accept capture parameters before link
+
+An absent source does not mean the capture card is missing.
+Remember the requested rate without consulting stale packets.
+Start receiver audio on link arrival and recover retained PCM
+after stable lock, even when power preceded the video signal.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0086-hdmirx-clockless-open.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -4130,8 +4130,6 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
+ 		return -ENODEV;
+ 	if (hdmirx_dev->audio_suspended)
+ 		return -EHOSTDOWN;
+-	if (!hdmirx_dev->audio_link_ready)
+-		return -ENOLINK;
+ 
+ 	/*
+ 	 * Stop the worker before touching the shared audio state; it is
+@@ -4139,9 +4137,16 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
+ 	 */
+ 	WRITE_ONCE(hdmirx_dev->audio_streaming, false);
+ 	hdmirx_audio_stop(hdmirx_dev);
++	fallback = hparms && hparms->sample_rate ? hparms->sample_rate : 48000;
++	if (!hdmirx_dev->audio_link_ready) {
++		/* A profile probe needs no samples. Link work starts the clock. */
++		hdmirx_dev->audio_fs = fallback;
++		WRITE_ONCE(hdmirx_dev->audio_streaming, true);
++		return 0;
++	}
++
+ 	hdmirx_audio_disable(hdmirx_dev);
+ 
+ 	fs = hdmirx_audio_source_fs(hdmirx_dev);
+-	fallback = hparms && hparms->sample_rate ? hparms->sample_rate : 48000;
+ 	if (!fs && hdmirx_dev->audio_wait_supported) {
+ 		/* Seed the reconnect fallback before the first successful setup. */
+@@ -4158,6 +4163,8 @@ static int hdmirx_audio_hw_params(struct device *dev, void *data,
+ 		return ret;
+ 
+ arm:
++	if (hdmirx_dev->capture_xrun && signal_not_lock(hdmirx_dev))
++		hdmirx_dev->audio_realign = true;
+ 	WRITE_ONCE(hdmirx_dev->audio_streaming, true);
+ 	WRITE_ONCE(hdmirx_dev->audio_running, true);
+ 	mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
