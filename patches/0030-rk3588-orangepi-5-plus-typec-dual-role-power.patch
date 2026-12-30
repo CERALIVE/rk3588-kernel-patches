@@ -29,7 +29,7 @@ SCOPE. This is the owner-directed edge-track-only exception recorded
 by todo 32 and the 2026-08-27 amendment to the
 uvc-quirk-generalization plan. It applies only to the mainline v7.2
 series and rk3588-orangepi-5-plus.dts. Patch 0028 and every Rock
-5B/5B+/5T file remain byte-unchanged; the vendor 6.1 track is outside
+5B/5B+/5T file remain byte-unchanged; the vendor track is outside
 this amendment.
 
 NON-GOALS. This patch does not claim PR_SWAP now works on the Orange

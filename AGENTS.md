@@ -70,6 +70,7 @@ Read the [full CI contract](docs/agents/ci.md) and workflow for candidate-matrix
 - Downstream patches_commit pins an immutable 40-character SHA; consumers pin the same kernel tag.
 - kernel-pin.env owns every coordinate; workflows read it, never restate pins; verify commit AND annotated tag object.
 - Never hand-edit patches/; regenerate from source lanes and context-only rebase rules.
+- Name only the target kernel in generated headers. Preserve island Origin trailers.
 - upstream/ stays byte-identical; never put first-party, backported or island content there.
 - island/ assets stay byte-preserved with Island(tag, commit, asset_sha256) provenance; base conflicts need a new island release.
 - Island and payload verifiers stay independent of build-series.py; regenerate headers and verify the release tuple.

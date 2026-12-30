@@ -3,7 +3,7 @@ From: CeraLive <dev@ceralive.tv>
 Date: Wed, 2 Sep 2026 00:00:00 +0000
 Subject: [PATCH 32/87] video: rockchip: hook the MPP and multi_rga Kconfig and Makefiles
 
-Manifest-selected integration hunks replayed from the pinned 6.18 series.
+Manifest-selected integration hunks from the island release.
 They are re-anchored to the pinned v7.2 tree in the CeraLive port commits.
 
 Origin: yisding/rock-5b-ysp@ca3da04280c48c004e522c15f31862bf88a2d1b9:kernel-drivers/patches/forward-port-rk3588/rk3588-fwport-0001-video-rockchip-RK3588-vendor-MPP-rkvenc2-rkvdec2-RGA.patch
@@ -20,7 +20,7 @@ Release asset rk3588-media-island-v2026.9.5.mbox.tar
 
 island/0032-video-rockchip-kconfig-makefile-hooks.patch is that member byte-for-byte -- the mail
 header above is this repository's own, so the N/87 ordinal is ours and
-the message is the release's. scripts/verify-island-provenance.py
+the Origin trailers are preserved. scripts/verify-island-provenance.py
 re-fetches the asset, checks asset_sha256 and byte-compares every
 member, independently of scripts/build-series.py.
 

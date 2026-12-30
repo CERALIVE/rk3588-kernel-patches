@@ -22,11 +22,8 @@ non-fault is a dmesg buffer that has dropped whatever the HDMI-RX
 capture path was trying to report, and this series' own audio work
 (0005/0006) is diagnosed from exactly that buffer.
 
-Screened against v7.1.7: applies with no fuzz base-only AND stacked,
-two hunks in one file, no new symbol, zero prerequisites. It touches
-the same file as 0011 and the two do not overlap -- 0011 rewrites the
-N/CTS table, this one the audio enable/prepare hooks -- and applying
-0011 then this one was verified clean in that order.
+This changes the audio enable/prepare hooks in the same file as
+0011 without overlapping its N/CTS changes.
 
 Posted to lore on Tue, 19 May 2026 14:00:11 -0400 as v1:
 https://lore.kernel.org/r/20260519-fix-hdmi-audio-warnings-v1-1-9608966c993f@collabora.com

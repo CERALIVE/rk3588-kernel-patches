@@ -64,8 +64,8 @@ upstream gap, it is unrelated to lock context, and it cannot
 be closed without a reset provider this SoC does not have.
 
 PROVENANCE. First-party CeraLive fix to imported code:
-rst_lock, its four accessors and both hardirq handlers are all
-v7.1.7's own, untouched by 0002/0003/0005/0006/0011/0012/0017.
+the base driver supplies rst_lock, its four accessors and both
+hardirq handlers.
 No upstream counterpart exists.
 
 EVIDENCE POINTER. Before/after on ONE Rock 5B+ with a physical

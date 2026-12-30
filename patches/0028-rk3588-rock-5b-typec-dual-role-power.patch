@@ -32,7 +32,7 @@ recorded at 2026-08-27T03:55Z and in the AMENDED 2026-08-27 Scope
 paragraph of the uvc-quirk-generalization plan. It applies only to
 the mainline v7.2 series and only to
 rk3588-rock-5b-5bp-5t.dtsi. The Orange Pi 5 Plus
-and the vendor 6.1 kernel track are explicitly outside this
+and the vendor kernel track are explicitly outside this
 exception.
 
 NON-GOALS. Do not change power-role, try-power-role, data-role,

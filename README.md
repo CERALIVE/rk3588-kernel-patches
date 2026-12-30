@@ -250,7 +250,8 @@ All four source lanes run through the same converter, so `patches/` stays 100 %
 generated. `verify-payload-parity.py` holds every patch to its lane payload, while
 `verify-island-provenance.py` separately verifies the published asset SHA-256 and
 byte-compares each `island/` member. The build refuses any lane file not accounted
-for exactly once.
+for exactly once. Generated mail describes the target kernel only. The
+island integration notes omit the historical base but retain Origin trailers.
 
 **A source file is never deleted.** Dropping a patch from the series moves it into
 [`retired/`](retired/REGISTRY.md) byte-unchanged and records a row in the registry
@@ -404,7 +405,7 @@ main reason this fork exists — `patches/` is generated from all four source la
 by `scripts/build-series.py`, which adds the consumer's mailbox headers and drops
 the `.DS_Store` noise from the old imported files.
 
-**The series is re-anchored for `v7.2`.** Upstream targeted `v6.19-rc8`. Each base
+**The series is re-anchored for `v7.2`.** Each base
 move gets its own ledger, and the current one is
 [`docs/REBASE-v7.2.md`](docs/REBASE-v7.2.md): a verdict per ordinal, the reverse/
 forward apply probes behind it, and every revised hunk with the intent it

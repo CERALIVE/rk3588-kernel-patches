@@ -10,9 +10,8 @@ carry macOS ``.DS_Store`` "Binary files ... differ" stanzas, which ``git apply``
 refuses ("cannot apply binary patch ... without full index line") even once headers
 exist.
 
-On top of that, upstream targeted v6.19-rc8 and we target the tag in kernel-pin.env,
-so a few context anchors have drifted. Those are re-anchored from an explicit,
-reviewable table (rebase/<tag>.rules) -- never inline in this file.
+Some context anchors have drifted from the tag in kernel-pin.env. Those are
+re-anchored from an explicit table (rebase/<tag>.rules), never inline here.
 
 Four lanes, one pipeline
 -------------------------
@@ -20,7 +19,7 @@ Four lanes, one pipeline
 patches this project authored, which have no upstream counterpart. ``backports/``
 holds patches taken from mainline, a stable tree, or lore. ``island/`` holds the
 already-generated mailbox members from a CeraLive rk3588-media-island release,
-byte-preserved and re-headed only to join this repository's ordinal sequence. All
+byte-preserved at source and re-headed for this repository's target and ordinals. All
 four lanes go through the same converter so that ``patches/`` stays fully generated.
 
 Retirement, not deletion
@@ -370,16 +369,8 @@ SERIES: tuple[Patch, ...] = (
                 "PHYREG26 for every SoC whose cfg opts in, RK3588 included -- and RK3588",
                 "is where CeraLive's NVMe and USB3 capture links live.",
                 "",
-                "Screened against v7.1.7: applies with no fuzz base-only AND stacked on",
-                "top of this series, touches one file no other member touches, and",
-                "introduces no symbol the base lacks (rockchip_combphy_updatel and the",
-                "RK3568_PHYREG* block are already there; PHYREG26 is defined by the",
-                "patch itself). Zero prerequisites.",
-                "",
-                "The two mainline commits that landed on this file since the posting --",
-                "0b31f297557f (Consolidate SSC configuration) and be2b5b17b705 (Always",
-                "configure SSC spread direction) -- are both absent from v7.1.7 and",
-                "neither touches the RTERM path, so no landed fix supersedes this.",
+                "The patch defines PHYREG26 and uses rockchip_combphy_updatel.",
+                "Neither SSC change (0b31f297557f or be2b5b17b705) touches RTERM.",
                 "",
                 "The open maintainer question is about the commit message, not the",
                 "payload: a Fixes: tag and an erratum reference change what the log says,",
@@ -429,14 +420,8 @@ SERIES: tuple[Patch, ...] = (
                 "dw-hdmi-qp carried its own pre-computed N/CTS table, which disagrees",
                 "with the shared helper for several TMDS rates and silently produces the",
                 "wrong audio clock regeneration. The posting deletes the private table",
-                "and calls drm_hdmi_acr_get_n_cts(), which v7.1.7 already exports from",
-                "drivers/gpu/drm/display/drm_hdmi_helper.c -- so the symbol it needs is",
-                "in the base and there are zero prerequisites.",
-                "",
-                "Screened against v7.1.7: applies with no fuzz base-only AND stacked.",
-                "The only mainline commit on this file since the posting is fb145be7964d",
-                "(Use the common TMDS char rate constant), which does not touch the N/CTS",
-                "path and does not supersede this.",
+                "and calls drm_hdmi_acr_get_n_cts() from drm_hdmi_helper.c.",
+                "The TMDS rate constant change (fb145be7964d) does not touch N/CTS.",
             ),
         ),
     ),
@@ -491,11 +476,8 @@ SERIES: tuple[Patch, ...] = (
                 "capture path was trying to report, and this series' own audio work",
                 "(0005/0006) is diagnosed from exactly that buffer.",
                 "",
-                "Screened against v7.1.7: applies with no fuzz base-only AND stacked,",
-                "two hunks in one file, no new symbol, zero prerequisites. It touches",
-                "the same file as 0011 and the two do not overlap -- 0011 rewrites the",
-                "N/CTS table, this one the audio enable/prepare hooks -- and applying",
-                "0011 then this one was verified clean in that order.",
+                "This changes the audio enable/prepare hooks in the same file as",
+                "0011 without overlapping its N/CTS changes.",
             ),
         ),
     ),
@@ -619,8 +601,8 @@ SERIES: tuple[Patch, ...] = (
             "be closed without a reset provider this SoC does not have.",
             "",
             "PROVENANCE. First-party CeraLive fix to imported code:",
-            "rst_lock, its four accessors and both hardirq handlers are all",
-            "v7.1.7's own, untouched by 0002/0003/0005/0006/0011/0012/0017.",
+            "the base driver supplies rst_lock, its four accessors and both",
+            "hardirq handlers.",
             "No upstream counterpart exists.",
             "",
             "EVIDENCE POINTER. Before/after on ONE Rock 5B+ with a physical",
@@ -737,9 +719,8 @@ SERIES: tuple[Patch, ...] = (
             "",
             "PROVENANCE. First-party CeraLive fix to imported code:",
             "hdmirx_tmds_clk_ratio_config(), hdmirx_wait_signal_lock() and",
-            "hdmirx_plugout() are v7.1.7's own, as reworked by the imported",
-            "0002 and 0026. No upstream counterpart exists, and none is",
-            "claimed.",
+            "hdmirx_plugout() come from the base driver with changes from",
+            "0002 and 0026. No upstream counterpart is claimed.",
             "",
             "EVIDENCE. Validated on REAL hardware -- a Radxa Rock 5B+ with a",
             "Sony FX3 at 3840x2160@59.94p, on a kernel differing from the",
@@ -797,7 +778,7 @@ SERIES: tuple[Patch, ...] = (
             "paragraph of the uvc-quirk-generalization plan. It applies only to",
             "the mainline v7.2 series and only to",
             "rk3588-rock-5b-5bp-5t.dtsi. The Orange Pi 5 Plus",
-            "and the vendor 6.1 kernel track are explicitly outside this",
+            "and the vendor kernel track are explicitly outside this",
             "exception.",
             "",
             "NON-GOALS. Do not change power-role, try-power-role, data-role,",
@@ -845,7 +826,7 @@ SERIES: tuple[Patch, ...] = (
             "by todo 32 and the 2026-08-27 amendment to the",
             "uvc-quirk-generalization plan. It applies only to the mainline v7.2",
             "series and rk3588-orangepi-5-plus.dts. Patch 0028 and every Rock",
-            "5B/5B+/5T file remain byte-unchanged; the vendor 6.1 track is outside",
+            "5B/5B+/5T file remain byte-unchanged; the vendor track is outside",
             "this amendment.",
             "",
             "NON-GOALS. This patch does not claim PR_SWAP now works on the Orange",
@@ -2474,7 +2455,7 @@ def split_mailbox(lines: list[str]) -> tuple[list[str], list[str]]:
     The RFC822 headers are dropped: this repository restates From/Date/Subject
     itself so the N/SERIES_TOTAL ordinal is ours. Everything between them and the
     bare '---' is the member's own message, which carries its Origin: trailers and
-    is therefore provenance, not decoration -- it is reproduced verbatim.
+    is therefore provenance. Keep the trailers intact in the generated header.
     """
     try:
         end = lines.index("---")
@@ -2535,7 +2516,6 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
     upstream_repo = pin["UPSTREAM_PATCHES_REPO"]
     upstream_rev = pin["UPSTREAM_PATCHES_REV"]
     tag = pin["KERNEL_TAG"]
-    tested = pin["UPSTREAM_TESTED_KERNEL"]
 
     header: list[str] = [
         # mbox delimiter. For the upstream lane the hex is the upstream commit that
@@ -2570,6 +2550,11 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
             )
         asset = f"rk3588-media-island-{island.tag}.mbox.tar"
         member = island_member_name(patch)
+        attribution = "the message is the release's."
+        # Only the integration preamble names the old base. Keep Origin intact.
+        if message and message[0].startswith("Manifest-selected integration hunks replayed from "):
+            message[0] = "Manifest-selected integration hunks from the island release."
+            attribution = "the Origin trailers are preserved."
         header += [
             *message,
             "",
@@ -2584,7 +2569,7 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
             f"{ISLAND}/{patch.filename} is that member byte-for-byte -- the mail",
             "header above is this repository's own, so the N/%d ordinal is ours and"
             % SERIES_TOTAL,
-            "the message is the release's. scripts/verify-island-provenance.py",
+            f"{attribution} scripts/verify-island-provenance.py",
             "re-fetches the asset, checks asset_sha256 and byte-compares every",
             "member, independently of scripts/build-series.py.",
             "",
@@ -2661,9 +2646,7 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
         ]
 
     if applied:
-        header += [
-            f"Re-anchored for {tag} (upstream developed this against {tested}):",
-        ]
+        header.append(f"Re-anchored for {tag}:")
         header += [
             f"  - {'replaced' if r.op == 'replace' else 'restored'} context line "
             f"`{r.anchor.strip()}`"
