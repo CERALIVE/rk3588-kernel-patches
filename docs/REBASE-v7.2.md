@@ -129,8 +129,12 @@ Subsequent first-party changes alter the driver:
   the AVI receipt in its interrupt handler, not the audio receipts.
 * `0081`: Derive NV24 chroma stride from the padded luma stride. Validate
   live color range changes in a worker before notifying clients.
-* `0082`: After a no-signal timeout on a powered source, keep HPD high
-  and listen for lock interrupts. Hardware setup failures remain bounded.
+* `0082` (revised December 30): After two retries with 5 V present,
+  handle a lost lock (`-ENOLCK`) like a timeout (`-ENOLINK`). Keep HPD
+  high, arm lock interrupts and restore two retries for the next signal.
+  If lock is already high at first arm, queue one 50 ms check, not a
+  poll. Timer and PHY setup failures still stop after two retries.
+  `tests/test-link-recovery.sh` checks these paths on the applied driver.
 * `0083` (December 29, retired December 30): In the Rockchip I2S/TDM driver, wait for RX clear,
   flush a nonempty FIFO once and verify zero level. Propagate errors from
   the independent capture trigger before enabling DMA requests. Leave

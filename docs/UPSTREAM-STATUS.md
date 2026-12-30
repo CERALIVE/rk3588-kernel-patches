@@ -253,7 +253,7 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0079` HDMI lock acquisition | `ceralive/` | `first-party-no-upstream` | Retire when initial discovery handles existing lock and rechecks it after settling | 2026-12-28 | Treat timer failure as an acquisition failure |
 | `0080` HDMI shared registers | `ceralive/` | `first-party-no-upstream` | Retire when CEC and AVI updates preserve audio enable and packet receipts | 2026-12-28 | No change to reconnect invalidation |
 | `0081` HDMI format reporting | `ceralive/` | `first-party-no-upstream` | Retire when NV24 uses padded stride and range-only changes notify capture clients | 2026-12-28 | Check current metadata before notifying |
-| `0082` Late HDMI signal | `ceralive/` | `first-party-no-upstream` | Retire when a powered source can begin video after acquisition times out without a new cable event | 2026-12-28 | Arm lock interrupts without polling |
+| `0082` Late HDMI signal | `ceralive/` | `first-party-no-upstream` | Retire when timeout and lock loss both allow reacquisition without a new cable event | 2026-12-30 | Local v7.2 check. Renew retries on rearm and sample an already-high signal once |
 | `0084` HDMI retained capture | `ceralive/` | `first-party-no-upstream` | Retire when retained PCM regains frame alignment on clock return without user intervention | 2026-12-30 | Local v7.2 inspection only. Hardware pending |
 | `0085` I2S pending clear | `backports/` | `merged@7.4` | Retire when the base includes the consumer STOP and PREPARE change | 2026-12-30 | Tim Surber, `6a4f9e7cf13ecbcc45ece48c7a0ce164feb120eb`, [posting](https://lore.kernel.org/r/20261111215125.3560398-1-me@timsurber.de) |
 <!-- current-series: end -->

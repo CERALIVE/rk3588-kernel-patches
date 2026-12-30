@@ -315,6 +315,7 @@ done
 
 python3 "${ROOT}/tests/test_hdmirx_audio_v4.py" --tree "."
 bash "${ROOT}/tests/hdmirx-shutdown.sh" .
+sh "${ROOT}/tests/test-link-recovery.sh" drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 bash "${ROOT}/tests/hdmirx-dma.sh" .
 bash "${ROOT}/tests/hdmirx-start.sh" .
 bash "${ROOT}/tests/hdmirx-lifetime.sh" .

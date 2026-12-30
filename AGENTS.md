@@ -85,6 +85,7 @@ Read the [full CI contract](docs/agents/ci.md) and workflow for candidate-matrix
 - Test consumer clock return with `tests/i2s-clock-return.sh`. Keep 0083 in the archive only. See `docs/I2S-RX-START.md`.
 - Keep capture XRUN work in hdmi-codec. Run `tests/test_hdmirx_audio_v4.py --tree TREE` via Python for reconnect and teardown.
 - Preserve the distinction between missing clock data and confirmed unsupported HDMI transport. See `tests/test_hdmirx_audio_v4.py`.
+- Verify late signal and lost lock on the applied receiver with `tests/test-link-recovery.sh`.
 - Exercise faulted buffer delivery and timing retries on the applied driver with `tests/hdmirx-dma.sh`.
 - Check link and buffer layout at start and keep video state through final close. Run `tests/hdmirx-start.sh` and `tests/hdmirx-lifetime.sh` on the applied tree.
 - Keep completion IRQs live through link-work drain and packet reads atomic; run the applied HDMI gates in `scripts/apply.sh`. See `docs/REBASE-v7.2.md`.

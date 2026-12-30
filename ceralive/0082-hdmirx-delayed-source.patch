@@ -1,5 +1,5 @@
 diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
-index a8c159c..804b284 100644
+index a8c159c..976b3e1 100644
 --- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 +++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 @@ -94,6 +94,7 @@ enum {
@@ -44,13 +44,14 @@ index a8c159c..804b284 100644
  		return;
  	rx->link_retries++;
  	queue_delayed_work(system_dfl_wq, &rx->delayed_work_hotplug,
-@@ -3182,10 +3185,29 @@ static void hdmirx_delayed_work_hotplug(struct work_struct *work)
+@@ -3182,10 +3185,30 @@ static void hdmirx_delayed_work_hotplug(struct work_struct *work)
  	mutex_unlock(&hdmirx_dev->work_lock);
  }
  
 +/* Keep HPD high for a late source, but do not report a usable link. */
 +static void hdmirx_arm_signal(struct snps_hdmirx_dev *rx)
 +{
++	rx->link_retries = 0;
 +	hdmirx_audio_link(rx, false);
 +	hdmirx_reset_dma(rx);
 +	/* Undo the last-resort 1/40 setting before listening for a new clock. */
@@ -74,7 +75,7 @@ index a8c159c..804b284 100644
  
  	hdmirx_dev = container_of(work, struct snps_hdmirx_dev,
  				  delayed_work_res_change.work);
-@@ -3200,18 +3222,30 @@ static void hdmirx_delayed_work_res_change(struct work_struct *work)
+@@ -3200,18 +3223,31 @@ static void hdmirx_delayed_work_res_change(struct work_struct *work)
  			goto failed;
  		hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED,
  				   POWERPROVIDED);
@@ -82,7 +83,8 @@ index a8c159c..804b284 100644
 +		if (hdmirx_phy_config(hdmirx_dev))
 +			goto failed;
 +		ret = hdmirx_wait_signal_lock(hdmirx_dev);
-+		if (ret == -ENOLINK && hdmirx_dev->link_retries >= HDMIRX_LINK_RETRIES &&
++		if ((ret == -ENOLINK || ret == -ENOLCK) &&
++		    hdmirx_dev->link_retries >= HDMIRX_LINK_RETRIES &&
 +		    tx_5v_power_present(hdmirx_dev)) {
 +			hdmirx_arm_signal(hdmirx_dev);
 +			goto out;

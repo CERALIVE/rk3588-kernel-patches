@@ -111,7 +111,7 @@ burned.
 | `0079` | HDMI lock acquisition | `ceralive/` | Discover an already locked source and recheck it after settling. |
 | `0080` | HDMI shared registers | `ceralive/` | Preserve audio state during CEC and AVI updates. |
 | `0081` | HDMI format reporting | `ceralive/` | Respect padded NV24 stride and notify clients of live color range changes. |
-| `0082` | Late HDMI signal | `ceralive/` | Keep listening when a powered source starts sending video late. |
+| `0082` | Late HDMI signal | `ceralive/` | Keep listening after timeout or lost lock. Give a late signal two fresh retries without requiring a replug. |
 | `0084` | [HDMI audio return](docs/I2S-RX-START.md) | `ceralive/` | Detect signal loss even with 5 V present and request one restart after stable audio returns. Revised hardware check pending. |
 | `0085` | [I2S clock return](docs/I2S-RX-START.md) | `backports/` | Tim Surber's fix for a pending clear when the external clock stops. Hardware verification pending. |
 

@@ -1758,8 +1758,9 @@ SERIES += (
         origin=CERALIVE,
         rationale=(
             "A powered source can start video after the acquisition window.",
-            "Keep a configured receiver listening for lock changes without",
-            "polling. Do not make capture ready until lock succeeds.",
+            "Listen again after timeout or lost lock and give the next",
+            "signal a fresh retry budget. Do not poll or publish an",
+            "unlocked input. Hardware setup failures remain bounded.",
         ),
     ),
     Patch(
