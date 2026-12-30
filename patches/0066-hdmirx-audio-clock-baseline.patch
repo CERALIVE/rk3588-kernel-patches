@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 10:31:00 +0000
-Subject: [PATCH 66/83] media: synopsys: hdmirx: establish FIFO level before steering audio
+Subject: [PATCH 66/85] media: synopsys: hdmirx: establish FIFO level before steering audio
 
 After setup or FIFO restart, comparing the first level with zero
 can request a 450 ppm increase without observing a rising level.

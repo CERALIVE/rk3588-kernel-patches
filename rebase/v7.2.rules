@@ -17,3 +17,10 @@
 # Literal '\t' in a field is a TAB. Every anchor must match exactly once.
 
 # R1 belonged to retired 0005; the byte-preserved v4 import needs no re-anchor.
+
+# v7.2 predates the DAI ops alignment change. Preserve the added prepare line.
+0085-i2s-consumer-clear.patch|replace|\t.probe\t\t\t\t= rockchip_i2s_tdm_dai_probe,|\t.probe = rockchip_i2s_tdm_dai_probe,
+0085-i2s-consumer-clear.patch|replace|\t.hw_params\t\t\t= rockchip_i2s_tdm_hw_params,|\t.hw_params = rockchip_i2s_tdm_hw_params,
+0085-i2s-consumer-clear.patch|replace|\t.set_bclk_ratio\t\t\t= rockchip_i2s_tdm_set_bclk_ratio,|\t.set_bclk_ratio\t= rockchip_i2s_tdm_set_bclk_ratio,
+0085-i2s-consumer-clear.patch|replace|\t.set_fmt\t\t\t= rockchip_i2s_tdm_set_fmt,|\t.set_fmt = rockchip_i2s_tdm_set_fmt,
+0085-i2s-consumer-clear.patch|replace|\t.set_sysclk\t\t\t= rockchip_i2s_tdm_set_sysclk,|\t.set_sysclk = rockchip_i2s_tdm_set_sysclk,

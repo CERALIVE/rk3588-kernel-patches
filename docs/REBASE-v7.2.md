@@ -131,10 +131,25 @@ Subsequent first-party changes alter the driver:
   live color range changes in a worker before notifying clients.
 * `0082`: After a no-signal timeout on a powered source, keep HPD high
   and listen for lock interrupts. Hardware setup failures remain bounded.
-* `0083` (December 29): In the Rockchip I2S/TDM driver, wait for RX clear,
+* `0083` (December 29, retired December 30): In the Rockchip I2S/TDM driver, wait for RX clear,
   flush a nonempty FIFO once and verify zero level. Propagate errors from
   the independent capture trigger before enabling DMA requests. Leave
   playback, shared-clock starts and HDMI codec routing unchanged.
+* `0084` (December 30): Give opted-in capture providers a codec-owned
+  XRUN work item. Arm on link return with a configured stream or after
+  successful deferred setup, including PCM return without unplug. Wait
+  for two clean audio observations, then queue once. Drain receiver
+  work before cancelling the request and releasing the stream pointer.
+  This does not change I2S STOP, PREPARE or START.
+  S30 revision: sample lock before worker early exits. Resolution work
+  can restore the signal with 5 V retained and no audio link callback.
+  Trace link, sampled edges, bounded FIFO observations and codec XRUN.
+* `0085` (December 30): Tim Surber's mainline `6a4f9e7cf13e` leaves a
+  consumer clear pending at STOP and waits in PREPARE. The first two
+  hunks apply unchanged. The last uses five context-only tab adjustments
+  for the v7.2 DAI operations table. The added prepare line is unchanged.
+  This is separate from the retained capture case. See [the two
+  scenarios](I2S-RX-START.md).
 
 The helper tests simulate the packet and FIFO registers. They do not
 qualify physical reconnection, suspend or long-term synchronization.

@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Wed, 30 Dec 2026 01:00:00 +0000
+Subject: [PATCH 84/85] ASoC: hdmi-codec: rearm retained RK3588 capture after clock return
+
+An open capture can outlive the HDMI bit clock. Once audio is
+stable again, request one PCM restart through codec-owned work.
+Keep the receiver worker independent of ALSA and drain both
+work items before detaching the capture stream.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0084-hdmirx-reconnect-xrun.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/include/sound/hdmi-codec.h b/include/sound/hdmi-codec.h
+--- a/include/sound/hdmi-codec.h
++++ b/include/sound/hdmi-codec.h
+@@ -116,4 +116,10 @@
+ 			       hdmi_codec_plugged_cb fn,
+ 			       struct device *codec_dev);
++
++	/*
++	 * Optional capture-only recovery. The provider must stop queuing
++	 * this work before audio_shutdown returns.
++	 */
++	void (*hook_capture_xrun)(void *data, struct work_struct *work);
+ };
+ 
+@@ -129,4 +135,5 @@
+ 	uint no_spdif_capture:1;
+ 	uint no_capture_mute:1;
++	uint capture_xrun:1;
+ 	int max_i2s_channels;
+ 	void *data;
+diff --git a/sound/soc/codecs/hdmi-codec.c b/sound/soc/codecs/hdmi-codec.c
+--- a/sound/soc/codecs/hdmi-codec.c
++++ b/sound/soc/codecs/hdmi-codec.c
+@@ -287,4 +287,6 @@
+ 	struct mutex lock;
+ 	bool busy;
++	struct snd_pcm_substream *capture;
++	struct work_struct capture_xrun;
+ 	struct snd_soc_jack *jack;
+ 	unsigned int jack_status;
+@@ -441,5 +443,16 @@
+ }
+ 
++static void hdmi_codec_capture_xrun(struct work_struct *work)
++{
++	struct hdmi_codec_priv *hcp = container_of(work, struct hdmi_codec_priv,
++						   capture_xrun);
++	int before = READ_ONCE(hcp->capture->runtime->state);
++
++	snd_pcm_stop_xrun(hcp->capture);
++	pr_info_ratelimited("rxpcm xrun state=%d->%d\n", before,
++			    (int)READ_ONCE(hcp->capture->runtime->state));
++}
++
+ static int hdmi_codec_startup(struct snd_pcm_substream *substream,
+ 			      struct snd_soc_dai *dai)
+ {
+@@ -483,5 +496,11 @@
+ 	}
+ 
++	if (!tx && hcp->hcd.capture_xrun && hcp->hcd.ops->hook_capture_xrun) {
++		hcp->capture = substream;
++		INIT_WORK(&hcp->capture_xrun, hdmi_codec_capture_xrun);
++		hcp->hcd.ops->hook_capture_xrun(hcp->hcd.data, &hcp->capture_xrun);
++		pr_info_ratelimited("rxpcm capture hook installed\n");
++	}
+ 	hcp->busy = true;
+ 
+ err:
+@@ -503,5 +522,9 @@
+ 	hcp->chmap_idx = HDMI_CODEC_CHMAP_IDX_UNKNOWN;
+ 	hcp->hcd.ops->audio_shutdown(dai->dev->parent, hcp->hcd.data);
++	if (hcp->capture) {
++		cancel_work_sync(&hcp->capture_xrun);
++		hcp->capture = NULL;
++	}
+ 
+ 	mutex_lock(&hcp->lock);
+ 	hcp->busy = false;
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -174,4 +174,9 @@
+ 	bool audio_setup_pending;
+ 	bool audio_wait_supported;
++	struct work_struct *capture_xrun;
++	bool audio_realign;
++	bool audio_stable;
++	bool audio_locked;
++	u8 audio_trace_left;
+ 	/* Control paths serialize here; the worker never takes this lock. */
+ 	struct mutex audio_lock;
+@@ -3576,4 +3581,11 @@
+ 	WRITE_ONCE(hdmirx_dev->audio_running, false);
+ 	cancel_delayed_work_sync(&hdmirx_dev->audio_work);
++	/* Drain the producer before cancelling its last queued request. */
++	if (hdmirx_dev->capture_xrun)
++		cancel_work_sync(hdmirx_dev->capture_xrun);
++	hdmirx_dev->audio_realign = false;
++	hdmirx_dev->audio_stable = false;
++	hdmirx_dev->audio_locked = false;
++	hdmirx_dev->audio_trace_left = 4;
+ 	hdmirx_dev->audio_setup_pending = false;
+ }
+@@ -3963,4 +3975,9 @@
+ 	hdmirx_audio_stop(hdmirx_dev);
++	if (ready && !hdmirx_dev->audio_link_ready && hdmirx_dev->audio_streaming)
++		hdmirx_dev->audio_realign = !!hdmirx_dev->capture_xrun;
++	dev_info_ratelimited(hdmirx_dev->dev, "rxpcm link ready=%d stream=%d arm=%d\n",
++			     ready, hdmirx_dev->audio_streaming,
++			     hdmirx_dev->audio_realign);
+ 	hdmirx_dev->audio_link_ready = ready;
+ 	if (hdmirx_dev->audio_suspended || hdmirx_dev->audio_removing)
+ 		return;
+@@ -3990,7 +4007,23 @@
+ 	int cur, total, single;
+ 	u32 fifo, fs, channels;
++	bool was_stable, locked;
+ 
+ 	if (!READ_ONCE(hdmirx_dev->audio_running))
+ 		return;
+ 
++	was_stable = hdmirx_dev->audio_stable;
++	hdmirx_dev->audio_stable = false;
++	/* With 5 V retained, resolution work can relock without hotplug. */
++	locked = !signal_not_lock(hdmirx_dev);
++	if (locked != hdmirx_dev->audio_locked) {
++		if (!locked)
++			hdmirx_dev->audio_realign = !!hdmirx_dev->capture_xrun;
++		hdmirx_dev->audio_locked = locked;
++		hdmirx_dev->audio_trace_left = 6;
++		dev_info_ratelimited(hdmirx_dev->dev,
++				     "rxpcm lock=%d hook=%d arm=%d\n", locked,
++				     !!hdmirx_dev->capture_xrun,
++				     hdmirx_dev->audio_realign);
++	}
++
+ 	fs = hdmirx_audio_source_fs(hdmirx_dev);
+@@ -4005,6 +4038,7 @@
+ 			delay = 1000;
+ 		} else {
+ 			hdmirx_dev->audio_setup_pending = false;
++			hdmirx_dev->audio_realign = !!hdmirx_dev->capture_xrun;
+ 		}
+ 		goto out;
+ 	}
+@@ -4012,4 +4046,11 @@
+ 	fifo = hdmirx_readl(hdmirx_dev, AUDIO_FIFO_STATUS2);
++	if (hdmirx_dev->audio_trace_left) {
++		hdmirx_dev->audio_trace_left--;
++		dev_info_ratelimited(hdmirx_dev->dev,
++				     "rxpcm tick lock=%d arm=%d fs=%u/%u fifo=%#x prev=%d\n",
++				     locked, hdmirx_dev->audio_realign, fs,
++				     hdmirx_dev->audio_fs, fifo, was_stable);
++	}
+ 
+ 	if (fifo & (AFIFO_UNDERFLOW_ST | AFIFO_OVERFLOW_ST)) {
+ 		/* Reset at the retained clock even when the new rate was refused. */
+@@ -4041,6 +4082,22 @@
+ 	}
+ 
++	/*
++	 * A retained PCM never retriggers I2S when its clock returns.
++	 * Require two locked, nonempty ticks at the configured rate.
++	 */
++	if (hdmirx_dev->audio_realign && cur && fs == hdmirx_dev->audio_fs &&
++	    locked) {
++		hdmirx_dev->audio_stable = true;
++		if (was_stable && READ_ONCE(hdmirx_dev->audio_running)) {
++			bool queued;
++
++			hdmirx_dev->audio_realign = false;
++			queued = schedule_work(hdmirx_dev->capture_xrun);
++			dev_info_ratelimited(hdmirx_dev->dev, "rxpcm queue=%d\n", queued);
++		}
++	}
++
+ 	/* Zero marks an empty or restarted FIFO, not a measured trend. */
+ 	if (cur && hdmirx_dev->audio_pre_state)
+ 		delay = hdmirx_audio_clk_adjust(hdmirx_dev, total, single);
+ 	hdmirx_dev->audio_pre_state = cur;
+@@ -4116,4 +4173,5 @@
+ 	WRITE_ONCE(hdmirx_dev->audio_streaming, false);
+ 	hdmirx_audio_stop(hdmirx_dev);
++	hdmirx_dev->capture_xrun = NULL;
+ 	if (hdmirx_dev->audio_suspended || hdmirx_dev->audio_removing)
+ 		return;
+@@ -4121,6 +4179,16 @@
+ }
+ 
++static void hdmirx_hook_capture_xrun(void *data, struct work_struct *work)
++{
++	struct snps_hdmirx_dev *rx = data;
++
++	guard(mutex)(&rx->audio_lock);
++	if (!rx->audio_removing)
++		rx->capture_xrun = work;
++}
++
+ static const struct hdmi_codec_ops hdmirx_audio_codec_ops = {
+ 	.hw_params = hdmirx_audio_hw_params,
+ 	.audio_shutdown = hdmirx_audio_shutdown,
++	.hook_capture_xrun = hdmirx_hook_capture_xrun,
+ };
+@@ -4131,4 +4199,5 @@
+ 		.ops = &hdmirx_audio_codec_ops,
+ 		.i2s = 1,
+ 		.no_i2s_playback = 1,
++		.capture_xrun = 1,
+ 		.max_i2s_channels = 8,

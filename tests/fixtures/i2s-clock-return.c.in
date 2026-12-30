@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+
+enum { I2S_XFER, I2S_CLR, SNDRV_PCM_STREAM_CAPTURE };
+enum { I2S_CLR_RXC = 2, I2S_CLR_TXC = 1, I2S_XFER_RXS_START = 2,
+       I2S_XFER_TXS_START = 1, I2S_XFER_RXS_STOP = 0, I2S_XFER_TXS_STOP = 0 };
+struct regmap { unsigned int pending, clock_at, elapsed, resets; };
+struct rk_i2s_tdm_dev {
+	struct regmap *regmap, *tx_reset, *rx_reset;
+	bool is_master_mode, clk_trcm;
+};
+struct snd_soc_dai { struct rk_i2s_tdm_dev *data; };
+struct snd_pcm_substream { int stream; };
+struct snd_soc_dai_ops {
+	int (*prepare)(struct snd_pcm_substream *, struct snd_soc_dai *);
+};
+#define to_info(dai) ((dai)->data)
+#define dev_warn(...) ((void)0)
+#define dev_dbg(...) ((void)0)
+#define dev_err_ratelimited(...) ((void)0)
+#define udelay(us) ((void)(us))
+#define rockchip_snd_reset(m) ((m)->resets++)
+#define rockchip_snd_xfer_sync_reset(d) ((d)->regmap->resets++)
+static void regmap_update_bits(struct regmap *m, int reg, unsigned int mask, unsigned int val)
+{
+	if (reg == I2S_CLR)
+		m->pending |= val & mask;
+	else
+		assert(reg == I2S_XFER && !val);
+}
+static void regmap_read(struct regmap *m, int reg, unsigned int *val)
+{
+	assert(reg == I2S_CLR);
+	if (m->elapsed >= m->clock_at)
+		m->pending = 0;
+	*val = m->pending;
+}
+#define regmap_read_poll_timeout(m, reg, val, cond, delay, limit) ({ \
+	assert((delay) == 1000 && (limit) == 100000); \
+	do { \
+		regmap_read(m, reg, &(val)); \
+		if ((cond) || (m)->elapsed >= (limit)) break; \
+		(m)->elapsed += (delay); \
+	} while (1); \
+	(cond) ? 0 : -ETIMEDOUT; \
+})
+#include "clock.inc"
+
+int main(void)
+{
+	struct regmap m = { .clock_at = 11000 };
+	struct rk_i2s_tdm_dev rx = { .regmap = &m, .rx_reset = &m, .tx_reset = &m };
+	struct snd_soc_dai dai = { &rx };
+	struct snd_pcm_substream s = { SNDRV_PCM_STREAM_CAPTURE };
+
+	rockchip_snd_xfer_clear(&rx, I2S_CLR_RXC);
+	assert(m.pending == I2S_CLR_RXC && !m.resets);
+	assert(ops.prepare && !ops.prepare(&s, &dai));
+	assert(m.elapsed == 11000 && !m.pending);
+
+	m = (struct regmap){ .clock_at = 150000 };
+	rockchip_snd_xfer_clear(&rx, I2S_CLR_RXC);
+	assert(ops.prepare(&s, &dai) == -ETIMEDOUT);
+	assert(m.elapsed == 100000 && m.pending == I2S_CLR_RXC && !m.resets);
+	m.clock_at = m.elapsed;
+	assert(!ops.prepare(&s, &dai) && !m.pending);
+
+	m = (struct regmap){ .clock_at = 150000, .pending = I2S_CLR_TXC };
+	assert(!ops.prepare(&s, &dai) && !m.elapsed);
+	rx.clk_trcm = true;
+	assert(ops.prepare(&s, &dai) == -ETIMEDOUT);
+	rx.clk_trcm = false;
+	rx.is_master_mode = true;
+	rockchip_snd_xfer_clear(&rx, I2S_CLR_RXC);
+	assert(m.resets == 1);
+}

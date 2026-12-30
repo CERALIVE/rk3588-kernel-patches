@@ -9,7 +9,9 @@ colorimetry, and the HDMI-RX audio v4 backport plus its four first-party deltas
 (2026-09-12). `0051` covers HDMI-RX no-signal logging (2026-09-12) and
 `0052` through `0058` cover Type-C detection, idle PM and PD RX (2026-12-16).
 `0059` through `0082` cover HDMI input timing, delivery and recovery (2026-12-28).
-`0083` checks I2S receive state at capture start (2026-12-29, local v7.2 inspection only).
+`0083` was retired on 2026-12-30. It checked only new capture starts.
+`0084` handles HDMI audio return on retained capture (2026-12-30, local source comparison).
+`0085` backports the mainline I2S pending-clear fix (2026-12-30).
 **Previous full sweep:** 2026-08-08, at the `v7.1.7` base.
 **Collabora window check, 2026-09-06 (2026-08-29 → 2026-09-06):** the
 `notes-for-rockchip-3588` GitLab commit API listed ten commits in the window and
@@ -179,7 +181,7 @@ a verified row from a skipped one.
 
 ## Current series members
 
-The active series now has 64 members across 83 slots. Ten standalone-rkvenc
+The active series now has 65 members across 85 slots. Ten standalone-rkvenc
 members moved byte-unchanged to `retired/` after `rk3588-media-island v2026.9.0`
 re-expressed their intent as maintained source and permanent tests. The nine
 island rows name the release components; their exact tag, commit and asset digest
@@ -252,7 +254,8 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0080` HDMI shared registers | `ceralive/` | `first-party-no-upstream` | Retire when CEC and AVI updates preserve audio enable and packet receipts | 2026-12-28 | No change to reconnect invalidation |
 | `0081` HDMI format reporting | `ceralive/` | `first-party-no-upstream` | Retire when NV24 uses padded stride and range-only changes notify capture clients | 2026-12-28 | Check current metadata before notifying |
 | `0082` Late HDMI signal | `ceralive/` | `first-party-no-upstream` | Retire when a powered source can begin video after acquisition times out without a new cable event | 2026-12-28 | Arm lock interrupts without polling |
-| `0083` I2S RX start | `ceralive/` | `first-party-no-upstream` | Retire when the base excludes stale RX words before capture DMA | 2026-12-29 | Local v7.2 check only. No board verdict |
+| `0084` HDMI retained capture | `ceralive/` | `first-party-no-upstream` | Retire when retained PCM regains frame alignment on clock return without user intervention | 2026-12-30 | Local v7.2 inspection only. Hardware pending |
+| `0085` I2S pending clear | `backports/` | `merged@7.4` | Retire when the base includes the consumer STOP and PREPARE change | 2026-12-30 | Tim Surber, `6a4f9e7cf13ecbcc45ece48c7a0ce164feb120eb`, [posting](https://lore.kernel.org/r/20261111215125.3560398-1-me@timsurber.de) |
 <!-- current-series: end -->
 
 ## FUSB302 screening

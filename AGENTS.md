@@ -82,7 +82,8 @@ Read the [full CI contract](docs/agents/ci.md) and workflow for candidate-matrix
 - system-uncached is a userspace ABI: never rename or alias it; permissions stay in udev; hardware proof is mandatory.
 - Never restore ASoC callbacks/control mutex use in the audio worker; preserve RK3588 HDMI-IN and both boards' DT wiring.
 - Keep audio reconnect and resume fixes separate from the original worker and channel patches. See `docs/REBASE-v7.2.md`.
-- Check RX FIFO admission with `tests/i2s-rx-start.sh` on the applied tree. See `docs/I2S-RX-START.md`.
+- Test consumer clock return with `tests/i2s-clock-return.sh`. Keep 0083 in the archive only. See `docs/I2S-RX-START.md`.
+- Keep capture XRUN work in hdmi-codec. Run `tests/test_hdmirx_audio_v4.py --tree TREE` via Python for reconnect and teardown.
 - Preserve the distinction between missing clock data and confirmed unsupported HDMI transport. See `tests/test_hdmirx_audio_v4.py`.
 - Exercise faulted buffer delivery and timing retries on the applied driver with `tests/hdmirx-dma.sh`.
 - Check link and buffer layout at start and keep video state through final close. Run `tests/hdmirx-start.sh` and `tests/hdmirx-lifetime.sh` on the applied tree.

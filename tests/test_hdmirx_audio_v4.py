@@ -43,6 +43,7 @@ PRELUDE = r"""
 #include <stdint.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <stdio.h>
 typedef uint32_t u32;
 typedef uint64_t u64;
 enum { CMU_TMDSQPCLK_FREQ, PKTDEC_ACR_PH2_1, PKTDEC_ACR_PB3_0,
@@ -76,6 +77,9 @@ struct snps_hdmirx_dev {
     bool audio_running, audio_streaming;
     bool audio_link_ready, audio_removing, audio_suspended, audio_setup_pending;
     bool audio_wait_supported;
+    bool audio_realign, audio_stable, audio_locked;
+    uint8_t audio_trace_left;
+    struct work_struct *capture_xrun;
     bool edid_ready;
     uint8_t link_retries;
     int work_lock;
@@ -97,6 +101,23 @@ static unsigned long queued_delay;
 static int irqs, hotplug, power_error, sleep_error, disables;
 static bool expect_pending_at_drain;
 static struct snps_hdmirx_dev *draining;
+static struct work_struct xrun;
+static bool pending, unlocked, queue_at_drain;
+static int requests;
+#define signal_not_lock(d) (unlocked)
+#define dev_info_ratelimited(dev, format, ...) do { if (0) printf(format, __VA_ARGS__); } while (0)
+static inline bool schedule_work(struct work_struct *w)
+{
+    assert(w == &xrun && !pending && draining->audio_running);
+    pending = true;
+    requests++;
+    return true;
+}
+static inline void cancel_work_sync(struct work_struct *w)
+{
+    assert(w == &xrun && !draining->audio_running);
+    pending = false;
+}
 #define __maybe_unused
 #define dev_get_drvdata(dev) ((dev)->data)
 #define guard(type) guard_##type
@@ -185,6 +206,13 @@ static void cancel_delayed_work_sync(struct delayed_work *work)
     assert(work == &draining->audio_work);
     assert(!draining->audio_running);
     assert(draining->audio_setup_pending == expect_pending_at_drain);
+    if (queue_at_drain) {
+        /* A worker that already saw audio_running can still queue on exit. */
+        assert(draining->capture_xrun == &xrun && !pending);
+        pending = true;
+        requests++;
+        queue_at_drain = false;
+    }
     drains++;
 }
 static void usleep_range(int low, int high)
@@ -252,6 +280,141 @@ int main(int argc, char **argv)
     struct hdmi_codec_daifmt i2s = {0};
     struct hdmi_codec_params request = {48000};
     switch (scenario) {
+    case 37:
+        d.capture_xrun = &xrun;
+        d.audio_link_ready = true;
+        source_audio(48000, 2, 1);
+        regs[AUDIO_FIFO_STATUS2] = HDMIRX_AUDIO_INIT_STATE;
+        assert(!hdmirx_audio_hw_params(&dev, NULL, &i2s, &request));
+        hdmirx_audio_work(&d.audio_work.work);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!requests);
+        for (int i = 0; i < 2; i++) {
+            /* 5 V stays high. No hotplug callback, no new hw_params. */
+            unlocked = true;
+            regs[PKT_2_INT_STATUS] = 0;
+            regs[AUDIO_FIFO_STATUS2] = AFIFO_UNDERFLOW_ST;
+            hdmirx_audio_work(&d.audio_work.work);
+            regs[AUDIO_FIFO_STATUS2] = 0;
+            hdmirx_audio_work(&d.audio_work.work);
+            assert(!pending && requests == i && cable && d.audio_link_ready);
+            unlocked = false;
+            source_audio(48000, 2, 1);
+            regs[AUDIO_FIFO_STATUS2] = HDMIRX_AUDIO_INIT_STATE;
+            hdmirx_audio_work(&d.audio_work.work);
+            assert(!pending);
+            hdmirx_audio_work(&d.audio_work.work);
+            assert(pending && requests == i + 1);
+            pending = false;
+            hdmirx_audio_work(&d.audio_work.work);
+            assert(!pending && requests == i + 1);
+        }
+        break;
+    case 36:
+        d.capture_xrun = &xrun;
+        queue_at_drain = true;
+        shutdown_audio(&dev);
+        assert(requests == 1 && !queue_at_drain);
+        assert(!pending && !d.capture_xrun);
+        break;
+    case 35:
+        d.capture_xrun = &xrun;
+        d.audio_link_ready = true;
+        source_audio(48000, 2, 1);
+        regs[AUDIO_FIFO_STATUS2] = HDMIRX_AUDIO_INIT_STATE;
+        assert(!hdmirx_audio_hw_params(&dev, NULL, &i2s, &request));
+        hdmirx_audio_work(&d.audio_work.work);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!requests && !pending);
+        /* The cable and PCM stay open throughout both format changes. */
+        source_audio(768000, 8, 9);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(d.audio_setup_pending && !(regs[AUDIO_PROC_CONFIG0] & I2S_EN));
+        source_audio(48000, 2, 1);
+        clock_error = -EIO;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(d.audio_setup_pending && !requests);
+        clock_error = 0;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!d.audio_setup_pending && (regs[AUDIO_PROC_CONFIG0] & I2S_EN));
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!requests && !pending);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(requests == 1 && pending);
+        pending = false;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(requests == 1 && !pending);
+        break;
+    case 34:
+        d.capture_xrun = &xrun;
+        d.audio_link_ready = true;
+        source_audio(48000, 2, 1);
+        for (int i = 0; i < 3; i++) {
+            hdmirx_audio_link(&d, false);
+            assert(!pending);
+            clock_error = -EIO;
+            hdmirx_audio_link(&d, true);
+            hdmirx_audio_work(&d.audio_work.work);
+            assert(d.audio_setup_pending && !pending);
+            clock_error = 0;
+            hdmirx_audio_work(&d.audio_work.work);
+            assert(!d.audio_setup_pending && !pending);
+            regs[AUDIO_FIFO_STATUS2] = HDMIRX_AUDIO_INIT_STATE;
+            hdmirx_audio_work(&d.audio_work.work);
+            regs[AUDIO_FIFO_STATUS2] = 0;
+            hdmirx_audio_work(&d.audio_work.work);
+            regs[AUDIO_FIFO_STATUS2] = HDMIRX_AUDIO_INIT_STATE;
+            hdmirx_audio_work(&d.audio_work.work);
+            assert(!pending);
+            hdmirx_audio_work(&d.audio_work.work);
+            assert(pending && requests == i + 1);
+            if (i == 1) {
+                assert(!hdmirx_audio_hw_params(&dev, NULL, &i2s, &request));
+                assert(!pending);
+            }
+        }
+        d.audio_lock = 0;
+        remove_audio(&d);
+        assert(!pending);
+        break;
+    case 33:
+        d.capture_xrun = &xrun;
+        d.audio_link_ready = true;
+        source_audio(48000, 2, 1);
+        regs[AUDIO_FIFO_STATUS2] = HDMIRX_AUDIO_INIT_STATE;
+        assert(!hdmirx_audio_hw_params(&dev, NULL, &i2s, &request));
+        for (int i = 0; i < 3; i++)
+            hdmirx_audio_work(&d.audio_work.work);
+        assert(!requests);
+        hdmirx_audio_link(&d, false);
+        assert(!requests && !d.audio_running);
+        regs[PKT_2_INT_STATUS] = 0;
+        hdmirx_audio_link(&d, true);
+        for (int i = 0; i < 2; i++)
+            hdmirx_audio_work(&d.audio_work.work);
+        source_audio(48000, 2, 1);
+        unlocked = true;
+        hdmirx_audio_work(&d.audio_work.work);
+        unlocked = false;
+        hdmirx_audio_work(&d.audio_work.work);
+        regs[AUDIO_FIFO_STATUS2] = AFIFO_OVERFLOW_ST;
+        hdmirx_audio_work(&d.audio_work.work);
+        regs[AUDIO_FIFO_STATUS2] = HDMIRX_AUDIO_INIT_STATE;
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(!requests);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(requests == 1 && pending);
+        pending = false; /* codec ran the request */
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(requests == 1);
+        hdmirx_audio_link(&d, false);
+        hdmirx_audio_link(&d, true);
+        hdmirx_audio_work(&d.audio_work.work);
+        hdmirx_audio_work(&d.audio_work.work);
+        assert(requests == 2 && pending);
+        shutdown_audio(&dev);
+        assert(!pending && !d.capture_xrun);
+        break;
     case 32:
         source_audio(768000, 8, 9);
         hdmirx_audio_link(&d, true);
@@ -819,6 +982,7 @@ class AudioHelpers(unittest.TestCase):
         receipts = (ROOT / "ceralive/0073-hdmirx-packet-and-write-receipts.patch").read_text()
         recovery_path = "ceralive/0074-hdmirx-audio-recovery.patch"
         recovery = (ROOT / recovery_path).read_text()
+        reconnect = (ROOT / "ceralive/0084-hdmirx-reconnect-xrun.patch").read_text()
         new_helpers = additions(recovery_path)
         table = re.search(r"\t32000,[^\n]+", clock)
         assert table is not None
@@ -875,6 +1039,8 @@ class AudioHelpers(unittest.TestCase):
             if name in ("hdmirx_audio_fs", "hdmirx_audio_setup", "hdmirx_audio_link",
                         "hdmirx_audio_work", "hdmirx_audio_hw_params"):
                 patches += (recovery,)
+            if name in ("hdmirx_audio_link", "hdmirx_audio_stop", "hdmirx_audio_work"):
+                patches += (reconnect,)
             helper = function((TREE / DRIVER).read_text() if TREE else text, name,
                               () if TREE else patches)
             source += helper.replace("void *data,", "void *data __attribute__((unused)),") + "\n"
@@ -888,7 +1054,8 @@ class AudioHelpers(unittest.TestCase):
             shutdown = function(driver, "hdmirx_audio_shutdown")
             remove = function(driver, "hdmirx_remove")
         else:
-            shutdown = function(upstream, "hdmirx_audio_shutdown", (*deltas, validity, recovery))
+            shutdown = function(upstream, "hdmirx_audio_shutdown",
+                                (*deltas, validity, recovery, reconnect))
             remove_hunk = deltas[1].split("@@ static void hdmirx_remove(", 1)[1]
             remove = "\n".join(line[1:] for line in remove_hunk.splitlines()[1:]
                                if line.startswith((" ", "+")))
@@ -1023,6 +1190,21 @@ static void hdmirx_delayed_work_hotplug(struct work_struct *work)
     def test_pre_suspend_hbr_survives_rediscovery_and_refused_pcm(self) -> None:
         self.run_case(32)
 
+    def test_retained_capture_realigns_once_after_stable_return_not_loss(self) -> None:
+        self.run_case(33)
+
+    def test_retry_waits_for_audio_and_loss_reconfigure_remove_cancel_xrun(self) -> None:
+        self.run_case(34)
+
+    def test_hbr_to_pcm_without_unplug_realigns_once_after_stable_ticks(self) -> None:
+        self.run_case(35)
+
+    def test_shutdown_cancels_request_queued_during_receiver_drain(self) -> None:
+        self.run_case(36)
+
+    def test_signal_returns_with_5v_and_pcm_retained_without_hotplug(self) -> None:
+        self.run_case(37)
+
     def test_canonical_trailing_context_is_valid_mailbox(self) -> None:
         subprocess.run(["git", "apply", "--numstat",
                         str(ROOT / "patches/0044-hdmirx-audio-v4-3.patch")],
@@ -1031,6 +1213,20 @@ static void hdmirx_delayed_work_hotplug(struct work_struct *work)
 
 def verify_applied_tree(tree: Path) -> None:
     source = (tree / DRIVER).read_text()
+    codec = (tree / "sound/soc/codecs/hdmi-codec.c").read_text()
+    hooks = "\n".join((
+        function(source, "hdmirx_hook_capture_xrun"),
+        function(codec, "hdmi_codec_capture_xrun"),
+        function(codec, "hdmi_codec_startup"),
+        function(codec, "hdmi_codec_shutdown"),
+    ))
+    fixture = (ROOT / "tests/fixtures/hdmi-codec-xrun.c.in").read_text()
+    with tempfile.TemporaryDirectory(prefix="codec-xrun-") as tmp:
+        binary = Path(tmp) / "codec-test"
+        subprocess.run(["cc", "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                        "-x", "c", "-", "-o", str(binary)],
+                       input=fixture.replace("/* DRIVER */", hooks), text=True, check=True)
+        subprocess.run([str(binary)], check=True)
     plugin = function(source, "hdmirx_plugin")
     assert plugin.index("PKTDEC_ACR_RCV_CLEAR") < plugin.index("hdmirx_hpd_ctrl(")
     assert plugin.index("PKTDEC_AUDIF_RCV_CLEAR") < plugin.index("hdmirx_hpd_ctrl(")
@@ -1051,6 +1247,9 @@ def verify_applied_tree(tree: Path) -> None:
     assert worker.index("audio_running") < worker.index("hdmirx_audio_source_fs(")
     assert "if (READ_ONCE(hdmirx_dev->audio_running))" in worker
     assert "clk_set_rate(" not in worker
+    assert "snd_pcm_stop_xrun" not in worker
+    assert ".hook_capture_xrun = hdmirx_hook_capture_xrun" in source
+    assert ".capture_xrun = 1" in function(source, "hdmirx_register_audio_device")
     assert "ret = hdmirx_audio_setup(" in function(source, "hdmirx_audio_hw_params")
     assert "ret = hdmirx_audio_setup(" in function(source, "hdmirx_resume")
     dts = tree / "arch/arm64/boot/dts/rockchip"

@@ -14,7 +14,7 @@ are preserved in the [agent contract index](docs/agents/README.md).
 | **Target kernel** | `v7.2` (`8d3ae59288f1e7d58d76558a6ee96d533bc5019f`) |
 | **Why that kernel** | Armbian rk3588 `bleedingedge` → `KERNEL_MAJOR_MINOR=7.2` — derived in [`docs/PREFLIGHT.md`](docs/PREFLIGHT.md). Armbian itself still points that branch at `tag:v7.2-rc7`; we pin the **final** release deliberately. |
 | **Boards** | Radxa Rock 5B+, Orange Pi 5+ (both `BOARDFAMILY=rockchip-rk3588`) |
-| **Status** | **64 active members across 83 slots**, gated by `scripts/apply.sh` on `v7.2`. Nine byte-verified members carry `rk3588-media-island v2026.9.5`, which closes an RGA job-lifecycle race that could corrupt memory under sustained composition load. Rock 5B+ `edge-test` qualification passed on 2026-09-19 (8 clean + 8 engine-restart cycles + a 300 s soak with encoder/decoder/RGA loaded, no kernel fault report) and the board was restored to production. |
+| **Status** | **65 active members across 85 slots**, gated by `scripts/apply.sh` on `v7.2`. Nine byte-verified members carry `rk3588-media-island v2026.9.5`, which closes an RGA job-lifecycle race that could corrupt memory under sustained composition load. Rock 5B+ `edge-test` qualification passed on 2026-09-19 (8 clean + 8 engine-restart cycles + a 300 s soak with encoder/decoder/RGA loaded, no kernel fault report) and the board was restored to production. |
 
 ## What's in the series
 
@@ -44,8 +44,8 @@ of the boot. It is **not** the fix for the RK3588 RGA2 SError: it was tested as
 a candidate for that crash and lost 2 of 2 eligible runs.
 
 Upstream's numbering is preserved verbatim, gap included. First-party,
-backported, and island patches continue the same counter. 64 members are active
-across 83 slots: `0004` was never published, and eighteen retired ordinals stay
+backported, and island patches continue the same counter. 65 members are active
+across 85 slots: `0004` was never published, and nineteen retired ordinals stay
 burned.
 
 | | Patch | Source | What it does |
@@ -112,7 +112,8 @@ burned.
 | `0080` | HDMI shared registers | `ceralive/` | Preserve audio state during CEC and AVI updates. |
 | `0081` | HDMI format reporting | `ceralive/` | Respect padded NV24 stride and notify clients of live color range changes. |
 | `0082` | Late HDMI signal | `ceralive/` | Keep listening when a powered source starts sending video late. |
-| `0083` | [I2S capture start](docs/I2S-RX-START.md) | `ceralive/` | Verify an empty RX FIFO before admitting DMA on externally clocked RK3588 capture-only ports. Hardware verification pending. |
+| `0084` | [HDMI audio return](docs/I2S-RX-START.md) | `ceralive/` | Detect signal loss even with 5 V present and request one restart after stable audio returns. Revised hardware check pending. |
+| `0085` | [I2S clock return](docs/I2S-RX-START.md) | `backports/` | Tim Surber's fix for a pending clear when the external clock stops. Hardware verification pending. |
 
 Which of these have an upstream counterpart, how far along it is, and what would
 have to be true before a patch can be dropped, is tracked per patch in

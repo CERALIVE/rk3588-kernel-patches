@@ -1,7 +1,7 @@
 From lore-posting Mon Sep 17 00:00:00 2001
 From: Alexey Charkov <alchark@flipper.net>
 Date: Fri, 27 Nov 2026 14:40:46 +0400
-Subject: [PATCH 55/83] usb: typec: fusb302: Find the next message when the RX FIFO is out of step
+Subject: [PATCH 55/85] usb: typec: fusb302: Find the next message when the RX FIFO is out of step
 
 Backport of unmerged v2 posting.
 
