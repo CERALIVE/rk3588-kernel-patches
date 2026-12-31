@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <Andres.cera@hotmail.com>
 Date: Wed, 30 Dec 2026 15:31:00 +0000
-Subject: [PATCH 87/88] ASoC: rockchip: i2s-tdm: defer receive start until clear completes
+Subject: [PATCH 87/89] ASoC: rockchip: i2s-tdm: defer receive start until clear completes
 
 A previous stop may have left RX clear pending without a bit
 clock. Allow a receive-only consumer to prepare, but do not
