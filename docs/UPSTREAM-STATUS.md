@@ -261,7 +261,7 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0086` Audio before link | `ceralive/` | `first-party-no-upstream` | Retire when the receiver accepts a disconnected probe and starts retained capture on lock | 2026-12-30 | Local v7.2 comparison. Retains 0047 shutdown guarantees |
 | `0087` Deferred RX | `ceralive/` | `first-party-no-upstream` | Retire when a receive-only consumer can prepare without a clock and safely start after clear | 2026-12-30 | Local v7.2 comparison against 0085 |
 | `0088` Locked channel errors | `ceralive/` | `first-party-no-upstream` | Retire when isolated CED errors mark the buffer without restarting a locked receiver | 2026-12-31 | Applied driver and local v7.2 comparison |
-| `0089` UVC probe delay | `ceralive/` | `first-party-no-upstream` | Retire if the base provides equivalent protection or traces rule out the timing hypothesis | 2026-12-31 | [Experimental, no board result](#uvc-probe-timing) |
+| `0089` UVC probe delay | `ceralive/` | `first-party-no-upstream` | Remove or replace when upstream accepts a fix or a USB trace of the Pocket 3 hang shows another cause or that the wait does not help | 2026-12-31 | [Technical debt, no board result](#uvc-probe-timing) |
 <!-- current-series: end -->
 
 ## UVC probe timing
@@ -273,14 +273,20 @@ Last checked: 2026-12-31. No accepted general equivalent found.
 | [Mainline uvc_probe](https://github.com/torvalds/linux/blob/60033c8dd82da88b3dc7bfdd0895dfcea7017078/drivers/media/usb/uvc/uvc_driver.c) | OUT | Still goes straight from scanning chains to initializing controls. |
 | [Lynne's Panasonic v2](https://lore.kernel.org/r/20261221100123.47831-1-dev@lynne.ee) | OUT | Proposed quirk for two Panasonic models only. No posting imported. |
 
-On ROCK a DJI Pocket 3 enumerated after hub power cuts, including one
-lasting over 20 seconds. The first video query timed out and no video node
-appeared. The Panasonic timing measurements are not Pocket measurements.
-An early request is a hypothesis, not a diagnosis.
+**Technical debt.** We carry this workaround in our kernel only. It is not
+suitable for upstream in this form. It costs 100 ms on every UVC camera
+connection and each time the driver takes the camera back from userspace.
 
-`0089` waits once after a successful chain scan, before either control or
-stream setup. Every UVC bind pays about 100 ms, including driver reattachment
-after userspace releases the interface. It cannot revive a hung camera.
+Others reported that early requests hung the Panasonic DC-S1M2 and DC-S1RM2.
+On ROCK the DJI Pocket 3 returned on USB after hub power cuts, including one
+lasting over 20 seconds. Its first video query timed out and no video node
+appeared. We have no USB trace of our hang, so we only suspect the same
+cause. We know of no other affected cameras and don't know whether waiting
+helps the Pocket.
+
+Remove or replace `0089` when upstream accepts a fix or a USB trace of the
+Pocket 3 hang shows a different cause or that the wait does not help.
+The wait cannot revive a hung camera.
 The applied-tree fixture checks ordering and requested delay, not USB timing.
 
 For a later authorized test image, compare USB control traces with stock on
