@@ -157,6 +157,9 @@ Subsequent first-party changes alter the driver:
 * `0086`: Supersede only the no-link rejection in `0047`. Drain the old
   request before remembering a new rate, without scheduling clock work
   on an absent input. Arm `0084` if power is present before lock.
+* `0088`: Report an isolated CED interrupt as a buffer error when all
+  three signal locks hold. Leave clock-change IRQs and unplug alone.
+  See [the qualification procedure](HDMIRX-CED.md).
 * `0087`: Keep the imported `0085` intact. After the bounded clear wait,
   allow receive-only consumers to defer hardware start until RX clear
   completes. Serialize the decision with STOP and drain before power-off.

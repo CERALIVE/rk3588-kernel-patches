@@ -89,6 +89,7 @@ Read the [full CI contract](docs/agents/ci.md) and workflow for candidate-matrix
 - Preserve the distinction between missing clock data and confirmed unsupported HDMI transport. See `tests/test_hdmirx_audio_v4.py`.
 - Verify late signal and lost lock on the applied receiver with `tests/test-link-recovery.sh`.
 - Exercise faulted buffer delivery and timing retries on the applied driver with `tests/hdmirx-dma.sh`.
+- Test isolated and sustained channel error IRQs with `tests/hdmirx-ced.sh`; board protocol: `docs/HDMIRX-CED.md`.
 - Check link and buffer layout at start and keep video state through final close. Run `tests/hdmirx-start.sh` and `tests/hdmirx-lifetime.sh` on the applied tree.
 - Keep completion IRQs live through link-work drain and packet reads atomic; run the applied HDMI gates in `scripts/apply.sh`. See `docs/REBASE-v7.2.md`.
 - Never claim 0050 fixes RGA2 SError or invent its Fixes tag; quote board results only with matching pasted transcripts/base.

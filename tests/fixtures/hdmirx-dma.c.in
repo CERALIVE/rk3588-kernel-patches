@@ -77,6 +77,7 @@ struct hdmirx_stream {
 	int vbq_lock;
 	u32 line_flag_int_cnt, irq_stat, sequence;
 	bool stopping, frame_error;
+	int ced_frame;
 	struct hdmirx_buffer *curr_buf, *next_buf;
 	const struct v4l2_format_info *out_finfo;
 	struct { struct { u32 sizeimage; } plane_fmt[1]; } pixm;
@@ -137,6 +138,7 @@ enum vb2_buffer_state { V4L2_DV_INTERLACED = 1, V4L2_FIELD_INTERLACED_TB, V4L2_F
 #define IRQ_HANDLED (assert(irq==0),1)
 typedef int irqreturn_t;
 #define READ_ONCE(x) (x)
+#define atomic_xchg(p,v) __atomic_exchange_n(p,v,__ATOMIC_SEQ_CST)
 #define WRITE_ONCE(x,v) ((x)=(v))
 #define wake_up(x) assert(!rx.stream.stopping)
 #define vb2_set_plane_payload(b,i,n) assert((b) && (i)==0 && (n)==42)
@@ -449,6 +451,11 @@ static void stop_test(bool timeout, bool off) {
 	complete_frame(0,VB2_BUF_STATE_DONE);
 }
 int main(void) {
+	setup(16); start(); qualify();
+	rx.stream.ced_frame=1;
+	regs[DMA_STATUS1]=HDMIRX_DMA_IDLE_INT;
+	hdmirx_dma_irq_handler(0,&rx);
+	assert(delivered==1 && result==VB2_BUF_STATE_ERROR && !rx.stream.ced_frame);
 	coalesced(false);
 	coalesced(true);
 	for (int phase=0;phase<=4;phase++) {

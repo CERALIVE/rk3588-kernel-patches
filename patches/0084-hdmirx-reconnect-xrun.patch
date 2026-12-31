@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Wed, 30 Dec 2026 01:00:00 +0000
-Subject: [PATCH 84/87] ASoC: hdmi-codec: rearm retained RK3588 capture after clock return
+Subject: [PATCH 84/88] ASoC: hdmi-codec: rearm retained RK3588 capture after clock return
 
 An open capture can outlive the HDMI bit clock. Once audio is
 stable again, request one PCM restart through codec-owned work.

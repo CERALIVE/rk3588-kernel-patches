@@ -58,6 +58,7 @@ struct hdmirx_stream {
 	struct v4l2_pix_format_mplane pixm;
 	const struct v4l2_format_info *out_finfo;
 	int sequence, frame_error, line_flag_int_cnt, irq_stat, stopping;
+	int ced_frame;
 };
 struct snps_hdmirx_dev {
 	struct hdmirx_stream stream;
@@ -97,6 +98,7 @@ static void list_add_tail(struct hdmirx_buffer **node, struct hdmirx_buffer **he
 }
 #define list_del(q) (stream->buf_head=stream->buf_head->next)
 #define READ_ONCE(x) (x)
+#define atomic_set(p,v) (*(p)=(v))
 #define WRITE_ONCE(x,y) ((x)=(y))
 #define spin_lock_irqsave(l,f) ((void)(f))
 #define spin_unlock_irqrestore(l,f) ((void)(f))

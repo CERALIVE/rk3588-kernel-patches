@@ -15,6 +15,10 @@
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define container_of(p,t,m) ((t *)((char *)(p) - offsetof(t,m)))
 #define WRITE_ONCE(p,v) ((p) = (v))
+#define atomic_set(p,v) (*(p)=(v))
+#define time_after_eq(a,b) ((long)((a)-(b))>=0)
+#define HZ 1000
+static unsigned long jiffies;
 #define READ_ONCE(p) (p)
 #define __maybe_unused
 #define HDMIRX_RST_A 0
@@ -87,7 +91,7 @@ struct work_struct { int unused; };
 struct delayed_work { struct work_struct work; bool pending, running; unsigned int disabled; int delay; };
 struct v4l2_device { int unused; };
 struct reset_control { int unused; };
-struct hdmirx_stream { struct snps_hdmirx_dev *hdmirx_dev; bool buf_queue; };
+struct hdmirx_stream { struct snps_hdmirx_dev *hdmirx_dev; bool buf_queue; int ced_frame; };
 struct file { struct hdmirx_stream *stream; };
 struct v4l2_edid { u32 blocks, pad, start_block, reserved[5]; u8 *edid; };
 struct snps_hdmirx_dev {
@@ -103,6 +107,8 @@ struct snps_hdmirx_dev {
 	bool audio_streaming, audio_running, hpd_trigger_level_high, plugged, link_ready, axi_fault, audio_wait_supported;
 	bool have_avi, tmds_clk_ratio_forced, tmds_clk_ratio;
 	u32 audio_fs, link_generation, dma_vic, stable_frames, edid_blocks_written, link_retries;
+	u32 ced_burst, ced_count;
+	unsigned long ced_window;
 	u8 edid[512], *regs;
 	void *audio_pdev;
 	int *rgb_range, *content_type, *detect_tx_5v_ctrl;

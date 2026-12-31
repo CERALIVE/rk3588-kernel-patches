@@ -117,7 +117,7 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
 # Type-C: default Rp, idle PM and the FUSB302 RX backport with local bookends.
-SERIES_TOTAL = 87
+SERIES_TOTAL = 88
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -1810,6 +1810,20 @@ SERIES += (
             "clock. Allow a receive-only consumer to prepare, but do not",
             "enable RX DMA requests until clear completes. Serialize a",
             "delayed start with STOP and drain work before removing power.",
+        ),
+    ),
+    Patch(
+        filename="0088-hdmirx-locked-channel-error.patch",
+        ordinal=88,
+        subject="media: synopsys: hdmirx: flag locked channel errors on captured frames",
+        provenance=NULL_OID,
+        author="Andres Cera <Andres.cera@hotmail.com>",
+        date="Thu, 31 Dec 2026 12:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A channel error threshold interrupt is not a change of video mode.",
+            "Keep capture running when all three locks hold and report the",
+            "damaged frame at DMA idle. Recover loss of lock or sustained errors.",
         ),
     ),
 )

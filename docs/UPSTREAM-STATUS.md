@@ -259,6 +259,7 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0085` I2S pending clear | `backports/` | `merged@7.4` | Retire when the base includes the consumer STOP and PREPARE change | 2026-12-30 | Tim Surber, `6a4f9e7cf13ecbcc45ece48c7a0ce164feb120eb`, [posting](https://lore.kernel.org/r/20261111215125.3560398-1-me@timsurber.de) |
 | `0086` Audio before link | `ceralive/` | `first-party-no-upstream` | Retire when the receiver accepts a disconnected probe and starts retained capture on lock | 2026-12-30 | Local v7.2 comparison. Retains 0047 shutdown guarantees |
 | `0087` Deferred RX | `ceralive/` | `first-party-no-upstream` | Retire when a receive-only consumer can prepare without a clock and safely start after clear | 2026-12-30 | Local v7.2 comparison against 0085 |
+| `0088` Locked channel errors | `ceralive/` | `first-party-no-upstream` | Retire when isolated CED errors mark the buffer without restarting a locked receiver | 2026-12-31 | Applied driver and local v7.2 comparison |
 <!-- current-series: end -->
 
 ## FUSB302 screening

@@ -317,6 +317,7 @@ python3 "${ROOT}/tests/test_hdmirx_audio_v4.py" --tree "."
 bash "${ROOT}/tests/hdmirx-shutdown.sh" .
 sh "${ROOT}/tests/test-link-recovery.sh" drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
 bash "${ROOT}/tests/hdmirx-dma.sh" .
+sh "${ROOT}/tests/hdmirx-ced.sh" .
 bash "${ROOT}/tests/hdmirx-start.sh" .
 bash "${ROOT}/tests/hdmirx-lifetime.sh" .
 bash "${ROOT}/tests/i2s-clock-return.sh" .

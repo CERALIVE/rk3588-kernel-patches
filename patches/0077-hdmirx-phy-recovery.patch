@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 18:13:00 +0000
-Subject: [PATCH 77/87] media: synopsys: hdmirx: check reset and link setup before reporting ready
+Subject: [PATCH 77/88] media: synopsys: hdmirx: check reset and link setup before reporting ready
 
 Use the reset operations supported by the RK3588 provider.
 Do not count samples from a previous PHY configuration or

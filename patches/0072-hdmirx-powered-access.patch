@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 11:04:00 +0000
-Subject: [PATCH 72/87] media: synopsys: hdmirx: fence access after failed resume
+Subject: [PATCH 72/88] media: synopsys: hdmirx: fence access after failed resume
 
 Block EDID changes and register access while clocks are off.
 If controller resume fails, removal must not disable clocks
