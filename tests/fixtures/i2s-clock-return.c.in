@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+enum { I2S_XFER, I2S_CLR, SNDRV_PCM_STREAM_CAPTURE };
+enum { SNDRV_PCM_TRIGGER_START, SNDRV_PCM_TRIGGER_STOP, SNDRV_PCM_TRIGGER_RESUME,
+       SNDRV_PCM_TRIGGER_SUSPEND, SNDRV_PCM_TRIGGER_PAUSE_RELEASE, SNDRV_PCM_TRIGGER_PAUSE_PUSH };
+enum { I2S_CLR_RXC = 2, I2S_CLR_TXC = 1, I2S_XFER_RXS_START = 2,
+       I2S_XFER_TXS_START = 1, I2S_XFER_RXS_STOP = 0, I2S_XFER_TXS_STOP = 0 };
+struct regmap { unsigned int pending, clock_at, elapsed, resets; };
+struct work_struct { int unused; };
+struct delayed_work { struct work_struct work; bool queued; };
+struct rk_i2s_tdm_dev {
+	struct regmap *regmap, *tx_reset, *rx_reset;
+	bool is_master_mode, clk_trcm;
+	bool has_playback, has_capture, rx_waiting;
+	struct delayed_work rx_work;
+	int lock;
+};
+struct snd_soc_dai { struct rk_i2s_tdm_dev *data; };
+struct snd_pcm_substream { int stream; };
+struct snd_soc_dai_ops {
+	int (*prepare)(struct snd_pcm_substream *, struct snd_soc_dai *);
+	int (*trigger)(struct snd_pcm_substream *, int, struct snd_soc_dai *);
+};
+static int starts, stops;
+#define rockchip_snd_txrxctrl(...) assert(0)
+#define rockchip_snd_txctrl(...) assert(0)
+#define guard(type) assert_unlocked
+#define assert_unlocked(lock) assert(!*(lock))
+#define container_of(p,t,m) ((t *)((char *)(p) - offsetof(t,m)))
+#define to_delayed_work(p) container_of(p, struct delayed_work, work)
+#define msecs_to_jiffies(ms) (ms)
+#define queue_delayed_work(q,w,ms) do { assert((ms) > 0); (w)->queued = true; } while (0)
+#define cancel_delayed_work(w) ((w)->queued = false)
+static void rockchip_snd_rxctrl(struct rk_i2s_tdm_dev *rx, int on)
+{
+	if (on) {
+		assert(!(rx->regmap->pending & I2S_CLR_RXC));
+		starts++;
+	} else {
+		stops++;
+	}
+}
+#define to_info(dai) ((dai)->data)
+#define dev_warn(...) ((void)0)
+#define dev_dbg(...) ((void)0)
+#define dev_err_ratelimited(...) ((void)0)
+#define udelay(us) ((void)(us))
+#define rockchip_snd_reset(m) ((m)->resets++)
+#define rockchip_snd_xfer_sync_reset(d) ((d)->regmap->resets++)
+static void regmap_update_bits(struct regmap *m, int reg, unsigned int mask, unsigned int val)
+{
+	if (reg == I2S_CLR)
+		m->pending |= val & mask;
+	else
+		assert(reg == I2S_XFER && !val);
+}
+static int regmap_read(struct regmap *m, int reg, unsigned int *val)
+{
+	assert(reg == I2S_CLR);
+	if (m->elapsed >= m->clock_at)
+		m->pending = 0;
+	*val = m->pending;
+	return 0;
+}
+#define regmap_read_poll_timeout(m, reg, val, cond, delay, limit) ({ \
+	assert((delay) == 1000 && (limit) == 100000); \
+	do { \
+		regmap_read(m, reg, &(val)); \
+		if ((cond) || (m)->elapsed >= (limit)) break; \
+		(m)->elapsed += (delay); \
+	} while (1); \
+	(cond) ? 0 : -ETIMEDOUT; \
+})
+#include "clock.inc"
+
+int main(void)
+{
+	struct regmap m = { .clock_at = 11000 };
+	struct rk_i2s_tdm_dev rx = { .regmap = &m, .rx_reset = &m, .tx_reset = &m };
+	struct snd_soc_dai dai = { &rx };
+	struct snd_pcm_substream s = { SNDRV_PCM_STREAM_CAPTURE };
+
+	rockchip_snd_xfer_clear(&rx, I2S_CLR_RXC);
+	assert(m.pending == I2S_CLR_RXC && !m.resets);
+	assert(ops.prepare && !ops.prepare(&s, &dai));
+	assert(m.elapsed == 11000 && !m.pending);
+
+	m = (struct regmap){ .clock_at = 150000 };
+	rockchip_snd_xfer_clear(&rx, I2S_CLR_RXC);
+	assert(ops.prepare(&s, &dai) == -ETIMEDOUT);
+	assert(m.elapsed == 100000 && m.pending == I2S_CLR_RXC && !m.resets);
+	m.clock_at = m.elapsed;
+	assert(!ops.prepare(&s, &dai) && !m.pending);
+
+	m = (struct regmap){ .clock_at = 150000, .pending = I2S_CLR_TXC };
+	assert(!ops.prepare(&s, &dai) && !m.elapsed);
+	rx.clk_trcm = true;
+	assert(ops.prepare(&s, &dai) == -ETIMEDOUT);
+	rx.clk_trcm = false;
+	rx.is_master_mode = true;
+	rockchip_snd_xfer_clear(&rx, I2S_CLR_RXC);
+	assert(m.resets == 1);
+
+	/* A receive-only consumer may be probed and closed with no source. */
+	rx.is_master_mode = false;
+	rx.has_capture = true;
+	m = (struct regmap){ .clock_at = 900000, .pending = I2S_CLR_RXC };
+	assert(!ops.prepare(&s, &dai));
+	assert(!rx.rx_work.queued && !starts && !m.resets);
+	assert(!ops.trigger(&s, SNDRV_PCM_TRIGGER_START, &dai));
+	assert(rx.rx_work.queued && !starts);
+	assert(!ops.trigger(&s, SNDRV_PCM_TRIGGER_STOP, &dai));
+	assert(!rx.rx_work.queued && !starts && !stops);
+	/* A dispatched callback losing the lock to STOP must not start RX. */
+	rockchip_rx_work(&rx.rx_work.work);
+	assert(!rx.rx_work.queued && !starts);
+	assert(!ops.prepare(&s, &dai));
+	assert(!ops.trigger(&s, SNDRV_PCM_TRIGGER_START, &dai));
+	assert(rx.rx_work.queued && !starts);
+	rx.rx_work.queued = false;
+	rockchip_rx_work(&rx.rx_work.work);
+	assert(rx.rx_work.queued && !starts);
+	m.clock_at = m.elapsed;
+	rx.rx_work.queued = false;
+	rockchip_rx_work(&rx.rx_work.work);
+	assert(!rx.rx_work.queued && !rx.rx_waiting && starts == 1);
+	assert(!ops.trigger(&s, SNDRV_PCM_TRIGGER_STOP, &dai) && stops == 1);
+	/* A normal start with a clear FIFO never schedules polling. */
+	assert(!ops.trigger(&s, SNDRV_PCM_TRIGGER_START, &dai));
+	assert(starts == 2 && !rx.rx_work.queued);
+	assert(!ops.trigger(&s, SNDRV_PCM_TRIGGER_STOP, &dai) && stops == 2);
+	rx.has_playback = true;
+	m = (struct regmap){ .clock_at = 900000, .pending = I2S_CLR_RXC };
+	assert(ops.prepare(&s, &dai) == -ETIMEDOUT);
+}

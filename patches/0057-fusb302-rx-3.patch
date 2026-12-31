@@ -1,7 +1,7 @@
 From lore-posting Mon Sep 17 00:00:00 2001
 From: Alexey Charkov <alchark@flipper.net>
 Date: Fri, 27 Nov 2026 14:40:48 +0400
-Subject: [PATCH 57/58] usb: typec: fusb302: Read out the RX FIFO rather than flush it as PD RX goes on
+Subject: [PATCH 57/88] usb: typec: fusb302: Read out the RX FIFO rather than flush it as PD RX goes on
 
 Backport of unmerged v2 posting.
 

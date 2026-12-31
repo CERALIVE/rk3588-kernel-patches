@@ -1,0 +1,163 @@
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index d4bf97a..0e3a438 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -1239,15 +1239,13 @@ static void hdmirx_get_pix_fmt(struct snps_hdmirx_dev *hdmirx_dev)
+ 		 pix_fmt_str[hdmirx_dev->pix_fmt]);
+ }
+ 
+-static void hdmirx_read_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev,
+-				      u8 *aviif)
++static void hdmirx_read_avi_locked(struct snps_hdmirx_dev *hdmirx_dev, u8 *aviif)
+ {
+ 	unsigned int i, b, itr = 0;
+ 	u32 val;
+ 
+ 	/* Reading another packet header replaces the shared snapshot. */
+-	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
+-
++	lockdep_assert_held(&hdmirx_dev->rst_lock);
+ 	if (hdmirx_dev->clocks_off) {
+ 		memset(aviif, 0, 3 + 7 * 4);
+ 		return;
+@@ -1265,6 +1263,13 @@ static void hdmirx_read_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev,
+ 	}
+ }
+ 
++static void hdmirx_read_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev,
++				      u8 *aviif)
++{
++	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
++	hdmirx_read_avi_locked(hdmirx_dev, aviif);
++}
++
+ /*
+  * Translate the colorimetry an AVI InfoFrame declares into the V4L2 fields that
+  * describe a captured buffer. The Rockchip BSP driver rk_hdmirx.c is the
+@@ -1958,6 +1963,15 @@ static void hdmirx_dma_restore_lock(struct snps_hdmirx_dev *rx)
+ 	rx->stable_frames = 0;
+ }
+ 
++static void hdmirx_mask_dma_irqs(struct snps_hdmirx_dev *rx)
++{
++	hdmirx_update_bits(rx, DMA_CONFIG4,
++			   LINE_FLAG_INT_EN | HDMIRX_DMA_IDLE_INT |
++			   HDMIRX_LOCK_DISABLE_INT | LAST_FRAME_AXI_UNFINISH_INT_EN |
++			   FIFO_OVERFLOW_INT_EN | FIFO_UNDERFLOW_INT_EN |
++			   HDMIRX_AXI_ERROR_INT_EN, 0);
++}
++
+ static void hdmirx_stop_streaming(struct vb2_queue *queue)
+ {
+ 	struct hdmirx_stream *stream = vb2_get_drv_priv(queue);
+@@ -1972,13 +1986,17 @@ static void hdmirx_stop_streaming(struct vb2_queue *queue)
+ 	WRITE_ONCE(stream->stopping, true);
+ 
+ 	/* wait last irq to return the buffer */
+-	ret = wait_event_timeout(stream->wq_stopped, !stream->stopping,
++	ret = wait_event_timeout(stream->wq_stopped, !READ_ONCE(stream->stopping),
+ 				 msecs_to_jiffies(500));
+-	if (!ret)
++	if (!ret) {
+ 		v4l2_dbg(1, debug, v4l2_dev, "%s: timeout waiting last irq\n",
+ 			 __func__);
++		hdmirx_mask_dma_irqs(hdmirx_dev);
++	}
+ 
+ 	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG6, HDMIRX_DMA_EN, 0);
++	/* A timed-out handler may still own a buffer outside vbq_lock. */
++	synchronize_irq(hdmirx_dev->dma_irq);
+ 	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
+ 		hdmirx_dma_restore_lock(hdmirx_dev);
+ 	}
+@@ -2052,16 +2070,20 @@ static u8 hdmirx_cea_from_hdmi(u8 vic)
+ static bool hdmirx_dma_mode_valid(struct snps_hdmirx_dev *rx,
+ 				  const struct v4l2_bt_timings *bt, u8 vic, u32 htotal)
+ {
++	union hdmi_infoframe frame;
++	u8 aviif[3 + 7 * 4];
+ 	u32 fmt, size, total;
+ 
+ 	lockdep_assert_held(&rx->rst_lock);
+ 	fmt = readl(rx->regs + DMA_STATUS11);
+ 	size = readl(rx->regs + DMA_STATUS2);
+ 	total = readl(rx->regs + DMA_STATUS3);
+-	readl(rx->regs + PKTDEC_AVIIF_PH2_1);
++	hdmirx_read_avi_locked(rx, aviif);
+ 
+ 	return (readl(rx->regs + DEFRAMER_STATUS) & OPMODE_STS_MASK) &&
+-	       (readl(rx->regs + PKTDEC_AVIIF_PB7_4) & 0xff) == (rx->dma_hdmi_vic ? 0 : vic) &&
++	       !hdmi_infoframe_unpack(&frame, aviif, sizeof(aviif)) &&
++	       frame.avi.colorspace == HDMI_COLORSPACE_RGB && !frame.avi.pixel_repeat &&
++	       aviif[7] == (rx->dma_hdmi_vic ? 0 : vic) &&
+ 	       (!rx->dma_hdmi_vic || hdmirx_vendor_vic(rx) == rx->dma_hdmi_vic) &&
+ 	       (fmt & HDMIRX_FORMAT_MASK) == HDMIRX_RGB888 &&
+ 	       FIELD_GET(HDMIRX_COLOR_DEPTH_MASK, fmt) == 4 &&
+@@ -2558,8 +2580,10 @@ static void dma_idle_int_handler(struct snps_hdmirx_dev *hdmirx_dev,
+ 			 "%s: last time have no line_flag_irq\n", __func__);
+ 
+ 	/* skip first frames that are expected to come out zeroed from DMA */
+-	if (stream->line_flag_int_cnt <= FILTER_FRAME_CNT)
++	if (stream->line_flag_int_cnt <= FILTER_FRAME_CNT) {
++		stream->frame_error = false;
+ 		goto DMA_IDLE_OUT;
++	}
+ 
+ 	if (bt->interlaced != V4L2_DV_INTERLACED ||
+ 	    !(stream->line_flag_int_cnt % 2)) {
+@@ -2674,7 +2698,7 @@ static void hdmirx_dma_qualify(struct snps_hdmirx_dev *rx, u32 status)
+ 	if (!(status & HDMIRX_DMA_IDLE_INT))
+ 		return;
+ 
+-	if (!rx->stream.curr_buf || !rx->stream.next_buf ||
++	if (rx->stream.frame_error || !rx->stream.curr_buf || !rx->stream.next_buf ||
+ 	    abs_diff(rx->timings.bt.pixelclock,
+ 		     4000ULL * readl(rx->regs + CMU_TMDSQPCLK_FREQ)) > 4000 ||
+ 	    !(readl(rx->regs + DMA_CONFIG6) & HDMIRX_DMA_EN) ||
+@@ -2705,31 +2729,24 @@ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
+ 	bool handled = false;
+ 
+ 	dma_stat1 = hdmirx_readl(hdmirx_dev, DMA_STATUS1);
++	/* Leave other sources that asserted after the snapshot pending. */
++	hdmirx_writel(hdmirx_dev, DMA_CONFIG5, dma_stat1);
+ 	dma_stat13 = hdmirx_readl(hdmirx_dev, DMA_STATUS13);
+ 	v4l2_dbg(3, debug, v4l2_dev, "dma_irq st1:%#x, st13:%d\n",
+ 		 dma_stat1, dma_stat13);
+ 
+ 	if (READ_ONCE(stream->stopping)) {
+ 		v4l2_dbg(1, debug, v4l2_dev, "%s: stop stream\n", __func__);
+-		hdmirx_writel(hdmirx_dev, DMA_CONFIG5, 0xffffffff);
+-		hdmirx_update_bits(hdmirx_dev, DMA_CONFIG4,
+-				   LINE_FLAG_INT_EN |
+-				   HDMIRX_DMA_IDLE_INT |
+-				   HDMIRX_LOCK_DISABLE_INT |
+-				   LAST_FRAME_AXI_UNFINISH_INT_EN |
+-				   FIFO_OVERFLOW_INT_EN |
+-				   FIFO_UNDERFLOW_INT_EN |
+-				   HDMIRX_AXI_ERROR_INT_EN, 0);
++		hdmirx_mask_dma_irqs(hdmirx_dev);
+ 		WRITE_ONCE(stream->stopping, false);
+ 		wake_up(&stream->wq_stopped);
+ 		return IRQ_HANDLED;
+ 	}
+ 
+-	/* An error can precede the idle IRQ for the same buffer. */
+-	if (stream->line_flag_int_cnt > FILTER_FRAME_CNT &&
+-	    (dma_stat1 & (HDMIRX_LOCK_DISABLE_INT | LAST_FRAME_AXI_UNFINISH_INT_EN |
+-			  FIFO_OVERFLOW_INT_EN | FIFO_UNDERFLOW_INT_EN |
+-			  HDMIRX_AXI_ERROR_INT_EN)))
++	/* A fault can precede even the first eligible line. Retire it at idle. */
++	if (dma_stat1 & (HDMIRX_LOCK_DISABLE_INT | LAST_FRAME_AXI_UNFINISH_INT_EN |
++			 FIFO_OVERFLOW_INT_EN | FIFO_UNDERFLOW_INT_EN |
++			 HDMIRX_AXI_ERROR_INT_EN))
+ 		stream->frame_error = true;
+ 	hdmirx_dma_qualify(hdmirx_dev, dma_stat1);
+ 	if (dma_stat1 & HDMIRX_DMA_IDLE_INT)
+@@ -2744,7 +2761,6 @@ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
+ 			 __func__, dma_stat1);
+ 
+ 	stream->irq_stat = dma_stat1;
+-	hdmirx_writel(hdmirx_dev, DMA_CONFIG5, 0xffffffff);
+ 
+ 	return IRQ_HANDLED;
+ }

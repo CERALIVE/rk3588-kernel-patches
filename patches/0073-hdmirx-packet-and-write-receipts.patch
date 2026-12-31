@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 11:05:00 +0000
+Subject: [PATCH 73/88] media: synopsys: hdmirx: reject old channel and PHY state
+
+Require receipt of channel metadata on the current link
+before selecting multichannel routing. After a PHY write
+timeout, disarm and drain its IRQ and wait for PHY reset
+before issuing another write.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0073-hdmirx-packet-and-write-receipts.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 6268adb..3e612a7 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -171,6 +171,7 @@ struct snps_hdmirx_dev {
+ 	/* Control paths serialize here; the worker never takes this lock. */
+ 	struct mutex audio_lock;
+ 	struct mutex phy_rw_lock; /* to protect phy r/w configuration */
++	bool phy_write_failed;
+ 	struct mutex stream_lock; /* to lock video stream capture */
+ 	struct mutex work_lock; /* to lock the critical section of hotplug event */
+ 	struct reset_control_bulk_data resets[HDMIRX_NUM_RST];
+@@ -1014,6 +1015,8 @@ static int hdmirx_phy_register_write(struct snps_hdmirx_dev *hdmirx_dev,
+ 
+ 	guard(mutex)(&hdmirx_dev->phy_rw_lock);
+ 
++	if (hdmirx_dev->phy_write_failed)
++		return -ETIMEDOUT;
+ 	reinit_completion(&hdmirx_dev->cr_write_done);
+ 	/* clear irq status */
+ 	hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_2_INT_CLEAR, 0xffffffff);
+@@ -1029,8 +1032,13 @@ static int hdmirx_phy_register_write(struct snps_hdmirx_dev *hdmirx_dev,
+ 
+ 	if (!wait_for_completion_timeout(&hdmirx_dev->cr_write_done,
+ 					 msecs_to_jiffies(20))) {
++		/* A late completion cannot be matched to another write until reset. */
++		hdmirx_dev->phy_write_failed = true;
++		hdmirx_update_bits(hdmirx_dev, MAINUNIT_2_INT_MASK_N,
++				   PHYCREG_CR_WRITE_DONE, 0);
++		synchronize_irq(hdmirx_dev->hdmi_irq);
+ 		dev_err(dev, "%s wait cr write done failed\n", __func__);
+-		return -1;
++		return -ETIMEDOUT;
+ 	}
+ 
+ 	return 0;
+@@ -1077,6 +1085,7 @@ static void hdmirx_phy_config(struct snps_hdmirx_dev *hdmirx_dev)
+ 	usleep_range(100, 110);
+ 	hdmirx_update_bits(hdmirx_dev, PHY_CONFIG, PHY_RESET, 0);
+ 	usleep_range(100, 110);
++	hdmirx_dev->phy_write_failed = false;
+ 	/* select cr para interface */
+ 	hdmirx_writel(hdmirx_dev, PHYCREG_CONFIG0, 0x3);
+ 
+@@ -2873,7 +2882,8 @@ static void hdmirx_plugin(struct snps_hdmirx_dev *hdmirx_dev)
+ 	hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED,
+ 			   POWERPROVIDED);
+ 	/* The packet registers can still contain the previous source's ACR. */
+-	hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR, PKTDEC_ACR_RCV_CLEAR);
++	hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR,
++			       PKTDEC_ACR_RCV_CLEAR | PKTDEC_AUDIF_RCV_CLEAR);
+ 	hdmirx_hpd_ctrl(hdmirx_dev, true);
+ 	hdmirx_phy_config(hdmirx_dev);
+ 	hdmirx_interrupts_setup(hdmirx_dev, true);
+@@ -3523,6 +3533,9 @@ static u32 hdmirx_audio_channels(struct snps_hdmirx_dev *hdmirx_dev)
+ {
+ 	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
+ 
++	/* Never enable a multichannel override from a previous source. */
++	if (!(readl(hdmirx_dev->regs + PKT_2_INT_STATUS) & PKTDEC_AUDIF_RCV_IRQ))
++		return 2;
+ 	readl(hdmirx_dev->regs + PKTDEC_AUDIF_PH2_1);
+ 	return ((readl(hdmirx_dev->regs + PKTDEC_AUDIF_PB3_0) >> 8) & 7) + 1;
+ }
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.h b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.h
+index 2e22d4a..f8656d8 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.h
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.h
+@@ -394,12 +394,14 @@
+ #define PKT_1_INT_MASK_N			0x5094
+ #define PKT_1_INT_CLEAR				0x5098
+ #define PKT_2_INT_STATUS			0x50a0
++#define PKTDEC_AUDIF_RCV_IRQ			BIT(13)
+ #define PKTDEC_VSIF_RCV_IRQ			BIT(10)
+ #define PKTDEC_ACR_RCV_IRQ			BIT(3)
+ #define PKT_2_INT_MASK_N			0x50a4
+ #define PKTDEC_AVIIF_RCV_IRQ			BIT(11)
+ #define PKTDEC_ACR_RCV_MASK_N			BIT(3)
+ #define PKT_2_INT_CLEAR				0x50a8
++#define PKTDEC_AUDIF_RCV_CLEAR			BIT(13)
+ #define PKTDEC_AVIIF_RCV_CLEAR			BIT(11)
+ #define PKTDEC_ACR_RCV_CLEAR			BIT(3)
+ #define SCDC_INT_STATUS				0x50c0

@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 18:10:00 +0000
+Subject: [PATCH 74/88] media: synopsys: hdmirx: keep unsupported audio muted across opens
+
+Distinguish missing clock data from unsupported transport on
+first open and rediscovery. Gate I2S before disabling audio
+and recover the FIFO even when a clock change fails.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0074-hdmirx-audio-recovery.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 3e612a7..d4bf97a 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -3245,5 +3245,12 @@
+ 
+ static int hdmirx_audio_setup(struct snps_hdmirx_dev *hdmirx_dev, u32 fs);
+-static u32 hdmirx_audio_fs(struct snps_hdmirx_dev *hdmirx_dev, bool *hbr);
++static u32 hdmirx_audio_source_fs(struct snps_hdmirx_dev *hdmirx_dev);
++
++/* RK3588 TRM part 2, table 25-13: gate I2S before disabling audio. */
++static void hdmirx_audio_disable(struct snps_hdmirx_dev *hdmirx_dev)
++{
++	hdmirx_update_bits(hdmirx_dev, AUDIO_PROC_CONFIG0, I2S_EN, 0);
++	hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, 0);
++}
+ 
+ static void hdmirx_audio_stop(struct snps_hdmirx_dev *hdmirx_dev)
+@@ -3316,11 +3323,8 @@
+ 	if (hdmirx_dev->audio_streaming && !hdmirx_dev->audio_removing &&
+ 	    tx_5v_power_present(hdmirx_dev)) {
+-		bool hbr = false;
+-		u32 fs = 0;
+-
+-		if (hdmirx_readl(hdmirx_dev, PKT_2_INT_STATUS) & PKTDEC_ACR_RCV_IRQ)
+-			fs = hdmirx_audio_fs(hdmirx_dev, &hbr);
++		u32 fs = hdmirx_audio_source_fs(hdmirx_dev);
++
+ 		/* The queued hotplug check owns recovery from unsupported audio. */
+-		if (hbr)
++		if (hdmirx_dev->audio_wait_supported && !fs)
+ 			goto unlock;
+ 		ret = hdmirx_audio_setup(hdmirx_dev, fs ?: hdmirx_dev->audio_fs);
+@@ -3460,6 +3464,6 @@
+ 	u32 acr_pb3_0, acr_pb7_4;
+ 
+-	tmdsqpclk_freq = hdmirx_readl(hdmirx_dev, CMU_TMDSQPCLK_FREQ);
+ 	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
++		tmdsqpclk_freq = readl(hdmirx_dev->regs + CMU_TMDSQPCLK_FREQ);
+ 		readl(hdmirx_dev->regs + PKTDEC_ACR_PH2_1);
+ 		acr_pb3_0 = readl(hdmirx_dev->regs + PKTDEC_ACR_PB3_0);
+@@ -3487,4 +3491,21 @@
+ }
+ 
++/* A missing or undecodable packet cannot revoke a confirmed HBR rate. */
++static u32 hdmirx_audio_source_fs(struct snps_hdmirx_dev *hdmirx_dev)
++{
++	bool hbr;
++	u32 fs;
++
++	if (!(hdmirx_readl(hdmirx_dev, PKT_2_INT_STATUS) & PKTDEC_ACR_RCV_IRQ))
++		return 0;
++	fs = hdmirx_audio_fs(hdmirx_dev, &hbr);
++	/* Mode acquisition can clear the receipt during the snapshot. */
++	if (!(hdmirx_readl(hdmirx_dev, PKT_2_INT_STATUS) & PKTDEC_ACR_RCV_IRQ))
++		return 0;
++	if (hbr)
++		hdmirx_dev->audio_wait_supported = true;
++	return fs;
++}
++
+ /* Nudge the audio reference clock by +/- ppm to keep the FIFO balanced. */
+ static void hdmirx_audio_clk_ppm_inc(struct snps_hdmirx_dev *hdmirx_dev, int ppm)
+@@ -3593,4 +3614,5 @@
+ static int hdmirx_audio_setup(struct snps_hdmirx_dev *hdmirx_dev, u32 fs)
+ {
++	u32 channels;
+ 	int ret = hdmirx_audio_set_fs(hdmirx_dev, fs);
+ 
+@@ -3605,7 +3627,9 @@
+ 		      AFIFO_THR_MUTE_LOW_QST(0x8) | AFIFO_THR_MUTE_HIGH_QST(0x178));
+ 
+-	hdmirx_audio_route(hdmirx_dev, hdmirx_audio_channels(hdmirx_dev));
++	channels = hdmirx_audio_channels(hdmirx_dev);
+ 	hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, AUDIO_ENABLE);
+-
++	hdmirx_audio_route(hdmirx_dev, channels);
++
++	hdmirx_dev->audio_wait_supported = false;
+ 	hdmirx_dev->audio_pre_state = 0;
+ 	return 0;
+@@ -3618,23 +3642,24 @@
+ static void hdmirx_audio_link(struct snps_hdmirx_dev *hdmirx_dev, bool ready)
+ {
+-	u32 fs = 0;
++	u32 fs;
+ 
+ 	guard(mutex)(&hdmirx_dev->audio_lock);
+ 
+ 	hdmirx_audio_stop(hdmirx_dev);
+-	hdmirx_dev->audio_wait_supported = false;
+ 	hdmirx_dev->audio_link_ready = ready;
+ 	if (hdmirx_dev->audio_suspended || hdmirx_dev->audio_removing)
+ 		return;
+ 
+-	hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, 0);
++	hdmirx_audio_disable(hdmirx_dev);
++	/* Rediscovery also calls plugout with the cable still attached. */
++	if (!ready && hdmirx_dev->audio_wait_supported && !tx_5v_power_present(hdmirx_dev))
++		hdmirx_dev->audio_wait_supported = false;
+ 	if (!ready || !hdmirx_dev->audio_streaming)
+ 		return;
+ 
+-	if (hdmirx_readl(hdmirx_dev, PKT_2_INT_STATUS) & PKTDEC_ACR_RCV_IRQ)
+-		fs = hdmirx_audio_fs(hdmirx_dev, &hdmirx_dev->audio_wait_supported);
++	fs = hdmirx_audio_source_fs(hdmirx_dev);
+ 
+ 	/* Only the worker owns pending setup until the next synchronous drain. */
+-	hdmirx_dev->audio_setup_pending = hdmirx_dev->audio_wait_supported ||
++	hdmirx_dev->audio_setup_pending = (hdmirx_dev->audio_wait_supported && !fs) ||
+ 		hdmirx_audio_setup(hdmirx_dev, fs ?: hdmirx_dev->audio_fs) != 0;
+ 	WRITE_ONCE(hdmirx_dev->audio_running, true);
+@@ -3650,16 +3675,11 @@
+ 	int cur, total, single;
+ 	u32 fifo, fs, channels;
+-	bool hbr = false;
+ 
+ 	if (!READ_ONCE(hdmirx_dev->audio_running))
+ 		return;
+ 
+-	/* The old packet body survives disconnect, including across retries. */
+-	fs = 0;
+-	if (hdmirx_readl(hdmirx_dev, PKT_2_INT_STATUS) & PKTDEC_ACR_RCV_IRQ)
+-		fs = hdmirx_audio_fs(hdmirx_dev, &hbr);
+-	if (hbr && !hdmirx_dev->audio_wait_supported) {
+-		hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, 0);
+-		hdmirx_dev->audio_wait_supported = true;
++	fs = hdmirx_audio_source_fs(hdmirx_dev);
++	if (hdmirx_dev->audio_wait_supported && !hdmirx_dev->audio_setup_pending) {
++		hdmirx_audio_disable(hdmirx_dev);
+ 		hdmirx_dev->audio_setup_pending = true;
+ 	}
+@@ -3670,5 +3690,4 @@
+ 			delay = 1000;
+ 		} else {
+-			hdmirx_dev->audio_wait_supported = false;
+ 			hdmirx_dev->audio_setup_pending = false;
+ 		}
+@@ -3679,7 +3698,6 @@
+ 
+ 	if (fifo & (AFIFO_UNDERFLOW_ST | AFIFO_OVERFLOW_ST)) {
+-		if (fs && hdmirx_audio_set_fs(hdmirx_dev, fs))
+-			goto out;
+-		if (fs)
++		/* Reset at the retained clock even when the new rate was refused. */
++		if (fs && !hdmirx_audio_set_fs(hdmirx_dev, fs))
+ 			hdmirx_audio_route(hdmirx_dev, channels);
+ 		hdmirx_audio_fifo_reinit(hdmirx_dev);
+@@ -3727,6 +3745,5 @@
+ {
+ 	struct snps_hdmirx_dev *hdmirx_dev = dev_get_drvdata(dev);
+-	bool reconfigure, hbr = false;
+-	u32 fs = 0;
++	u32 fs, fallback;
+ 	int ret;
+ 
+@@ -3747,20 +3764,19 @@
+ 	 * re-armed below once the new parameters are in place.
+ 	 */
+-	reconfigure = hdmirx_dev->audio_streaming;
+ 	WRITE_ONCE(hdmirx_dev->audio_streaming, false);
+ 	hdmirx_audio_stop(hdmirx_dev);
+-
+-	if (hdmirx_readl(hdmirx_dev, PKT_2_INT_STATUS) & PKTDEC_ACR_RCV_IRQ)
+-		fs = hdmirx_audio_fs(hdmirx_dev, &hbr);
+-	if (reconfigure && (hbr || hdmirx_dev->audio_wait_supported)) {
+-		hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, 0);
+-		hdmirx_dev->audio_wait_supported = true;
++	hdmirx_audio_disable(hdmirx_dev);
++
++	fs = hdmirx_audio_source_fs(hdmirx_dev);
++	fallback = hparms && hparms->sample_rate ? hparms->sample_rate : 48000;
++	if (!fs && hdmirx_dev->audio_wait_supported) {
++		/* Seed the reconnect fallback before the first successful setup. */
++		if (!hdmirx_dev->audio_fs)
++			hdmirx_dev->audio_fs = fallback;
+ 		hdmirx_dev->audio_setup_pending = true;
+ 		goto arm;
+ 	}
+ 	if (!fs)
+-		fs = hparms ? hparms->sample_rate : 48000;
+-	if (!fs)
+-		fs = 48000;
++		fs = fallback;
+ 
+ 	ret = hdmirx_audio_setup(hdmirx_dev, fs);
+@@ -3785,8 +3801,7 @@
+ 	WRITE_ONCE(hdmirx_dev->audio_streaming, false);
+ 	hdmirx_audio_stop(hdmirx_dev);
+-	hdmirx_dev->audio_wait_supported = false;
+ 	if (hdmirx_dev->audio_suspended || hdmirx_dev->audio_removing)
+ 		return;
+-	hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, 0);
++	hdmirx_audio_disable(hdmirx_dev);
+ }
+ 

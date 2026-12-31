@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Thu, 13 Aug 2026 23:30:00 -0500
-Subject: [PATCH 27/58] media: synopsys: hdmirx: stop trusting an SCDC bank the source never wrote
+Subject: [PATCH 27/88] media: synopsys: hdmirx: stop trusting an SCDC bank the source never wrote
 
 MOTIVATION. A Rock 5B+ will not lock a Sony FX3 sending
 3840x2160@59.94p over HDMI 2.0. tx_5v_power_present() reads 1
@@ -95,9 +95,8 @@ deadlocked by the time it runs.
 
 PROVENANCE. First-party CeraLive fix to imported code:
 hdmirx_tmds_clk_ratio_config(), hdmirx_wait_signal_lock() and
-hdmirx_plugout() are v7.1.7's own, as reworked by the imported
-0002 and 0026. No upstream counterpart exists, and none is
-claimed.
+hdmirx_plugout() come from the base driver with changes from
+0002 and 0026. No upstream counterpart is claimed.
 
 EVIDENCE. Validated on REAL hardware -- a Radxa Rock 5B+ with a
 Sony FX3 at 3840x2160@59.94p, on a kernel differing from the

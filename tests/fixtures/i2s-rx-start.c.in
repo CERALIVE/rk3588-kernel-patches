@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <string.h>
+
+enum { SNDRV_PCM_TRIGGER_START, SNDRV_PCM_TRIGGER_RESUME, SNDRV_PCM_TRIGGER_PAUSE_RELEASE,
+       SNDRV_PCM_TRIGGER_STOP, SNDRV_PCM_TRIGGER_SUSPEND, SNDRV_PCM_TRIGGER_PAUSE_PUSH };
+enum { SNDRV_PCM_STREAM_CAPTURE, I2S_DMACR, I2S_XFER, I2S_CLR, I2S_RXFIFOLR };
+enum { I2S_DMACR_RDE_ENABLE = 1, I2S_DMACR_RDE_DISABLE = 0,
+       I2S_XFER_RXS_START = 2, I2S_CLR_RXC = 2 };
+struct regmap {
+	unsigned int words, clears, pending;
+	bool requests, started, stuck, retained, read_error;
+};
+struct device { const char *of_node; };
+struct rk_i2s_tdm_dev {
+	struct regmap *regmap;
+	struct device *dev;
+	bool clk_trcm, has_playback, is_master_mode;
+};
+struct snd_pcm_substream { int stream; };
+struct snd_soc_dai { struct rk_i2s_tdm_dev *data; };
+#define to_info(dai) ((dai)->data)
+#define of_device_is_compatible(node, name) (!strcmp(node, name))
+#define rockchip_snd_txctrl(...) assert(0)
+#define rockchip_snd_txrxctrl(...) assert(0)
+#define rockchip_snd_xfer_clear(...) assert(0)
+
+static inline int regmap_read(struct regmap *m, int reg, unsigned int *val)
+{
+	if (m->read_error)
+		return -EIO;
+	if (reg == I2S_CLR) {
+		*val = m->pending ? I2S_CLR_RXC : 0;
+		if (m->pending && !m->stuck && !--m->pending && !m->retained)
+			m->words = 0;
+	} else {
+		assert(reg == I2S_RXFIFOLR);
+		*val = m->words;
+	}
+	return 0;
+}
+#define regmap_read_poll_timeout_atomic(m, reg, val, cond, delay, limit) ({ \
+	int rc = 0; \
+	for (int i = 0; i <= (limit) / (delay); i++) \
+		if ((rc = regmap_read(m, reg, &(val))) || (cond)) break; \
+	rc ? rc : ((cond) ? 0 : -ETIMEDOUT); \
+})
+
+static inline int regmap_write(struct regmap *m, int reg, unsigned int val)
+{
+	assert(reg == I2S_CLR && val == I2S_CLR_RXC);
+	assert(!m->requests && !m->started && !m->pending);
+	m->clears++;
+	m->pending = 2;
+	return 0;
+}
+
+static int regmap_update_bits(struct regmap *m, int reg, int mask, int val)
+{
+	if (reg == I2S_DMACR) {
+		assert(!m->pending && !m->words);
+		m->requests = val & mask;
+	} else {
+		assert(reg == I2S_XFER && m->requests);
+		m->started = val & mask;
+	}
+	return 0;
+}
+
+#include "rx.inc"
+
+int main(void)
+{
+	struct regmap m = { .words = 1 };
+	struct device dev = { "rockchip,rk3588-i2s-tdm" };
+	struct rk_i2s_tdm_dev rx = { .regmap = &m, .dev = &dev };
+	struct snd_soc_dai dai = { &rx };
+	struct snd_pcm_substream s = { SNDRV_PCM_STREAM_CAPTURE };
+
+	assert(!rockchip_i2s_tdm_trigger(&s, SNDRV_PCM_TRIGGER_START, &dai));
+	assert(m.started && m.clears == 1);
+	m = (struct regmap){0};
+	assert(!rockchip_i2s_tdm_trigger(&s, SNDRV_PCM_TRIGGER_START, &dai));
+	assert(m.started && !m.clears);
+	m = (struct regmap){ .pending = 2, .words = 1 };
+	assert(!rockchip_i2s_tdm_trigger(&s, SNDRV_PCM_TRIGGER_RESUME, &dai));
+	assert(m.started && !m.clears);
+	m = (struct regmap){ .words = 1, .stuck = true };
+	assert(rockchip_i2s_tdm_trigger(&s, SNDRV_PCM_TRIGGER_START, &dai) == -ETIMEDOUT);
+	assert(!m.started && !m.requests);
+	m = (struct regmap){ .words = 1, .retained = true };
+	assert(rockchip_i2s_tdm_trigger(&s, SNDRV_PCM_TRIGGER_PAUSE_RELEASE, &dai) < 0);
+	assert(!m.started && !m.requests);
+	m = (struct regmap){ .read_error = true };
+	assert(rockchip_i2s_tdm_trigger(&s, SNDRV_PCM_TRIGGER_START, &dai) == -EIO);
+	assert(!m.started && !m.requests);
+	rx.has_playback = true;
+	assert(!rockchip_i2s_tdm_trigger(&s, SNDRV_PCM_TRIGGER_START, &dai));
+	assert(m.started);
+}

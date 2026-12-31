@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Thu, 27 Aug 2026 04:00:00 +0000
-Subject: [PATCH 28/58] arm64: dts: rockchip: rock 5b: advertise dual-role power in the Type-C PDOs
+Subject: [PATCH 28/88] arm64: dts: rockchip: rock 5b: advertise dual-role power in the Type-C PDOs
 
 MOTIVATION. A live USB-PD diagnosis on a Rock 5B+ on 2026-08-27
 found that a requested power-role swap was rejected locally before
@@ -32,7 +32,7 @@ recorded at 2026-08-27T03:55Z and in the AMENDED 2026-08-27 Scope
 paragraph of the uvc-quirk-generalization plan. It applies only to
 the mainline v7.2 series and only to
 rk3588-rock-5b-5bp-5t.dtsi. The Orange Pi 5 Plus
-and the vendor 6.1 kernel track are explicitly outside this
+and the vendor kernel track are explicitly outside this
 exception.
 
 NON-GOALS. Do not change power-role, try-power-role, data-role,

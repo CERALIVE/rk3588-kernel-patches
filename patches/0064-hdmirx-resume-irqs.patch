@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 10:01:00 +0000
+Subject: [PATCH 64/88] media: synopsys: hdmirx: restore receiver IRQs on audio resume failure
+
+An audio clock failure must not leave video and hotplug detection
+disabled. Restore the interrupts before returning the audio error.
+Only start FIFO tracking after successful setup.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0064-hdmirx-resume-irqs.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -3224,24 +3224,23 @@ static __maybe_unused int hdmirx_resume(struct device *dev)
+ 	 */
+ 	mutex_lock(&hdmirx_dev->audio_lock);
+ 	hdmirx_dev->audio_suspended = false;
+-	if (hdmirx_dev->audio_streaming) {
++	if (hdmirx_dev->audio_streaming && !hdmirx_dev->audio_removing) {
+ 		ret = hdmirx_audio_setup(hdmirx_dev, hdmirx_dev->audio_fs);
+-		if (ret) {
+-			mutex_unlock(&hdmirx_dev->audio_lock);
+-			return ret;
++		if (!ret) {
++			WRITE_ONCE(hdmirx_dev->audio_running, true);
++			mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
++					 msecs_to_jiffies(200));
+ 		}
+-		WRITE_ONCE(hdmirx_dev->audio_running, true);
+-		mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
+-				 msecs_to_jiffies(200));
+ 	}
+ 	mutex_unlock(&hdmirx_dev->audio_lock);
+ 
+ 	/* TODO restore CEC HW state */
+ 	enable_irq(hdmirx_dev->cec->irq);
+ 
++	/* Restore receiver IRQs and hotplug detection even if audio failed. */
+ 	hdmirx_enable_irq(dev);
+ 
+-	return 0;
++	return ret;
+ }
+ 
+ static const struct dev_pm_ops snps_hdmirx_pm_ops = {

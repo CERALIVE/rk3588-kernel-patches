@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Run the applied startup, work and shutdown paths against two PCM lifetimes. */
+#include <assert.h>
+#include <errno.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+
+struct work_struct { void (*fn)(struct work_struct *); bool pending; };
+struct snd_pcm_runtime { int state; };
+struct snd_pcm_substream { int stream, xruns; struct snd_pcm_runtime *runtime; };
+#define READ_ONCE(x) (x)
+#define pr_info_ratelimited(...) do { if (0) printf(__VA_ARGS__); } while (0)
+struct snps_hdmirx_dev {
+	int audio_lock;
+	bool audio_removing;
+	struct work_struct *capture_xrun;
+};
+struct ops {
+	int (*audio_startup)(void *, void *);
+	int (*get_eld)(void *, void *, void *, size_t);
+	void (*audio_shutdown)(void *, void *);
+	void (*hook_capture_xrun)(void *, struct work_struct *);
+};
+struct hdmi_codec_priv {
+	struct {
+		bool no_i2s_capture, no_i2s_playback, capture_xrun;
+		struct ops *ops;
+		void *data;
+	} hcd;
+	struct work_struct capture_xrun;
+	struct snd_pcm_substream *capture;
+	bool busy;
+	int lock, chmap_idx, eld[1];
+};
+struct device { void *parent; };
+struct snd_soc_dai { struct device *dev; struct hdmi_codec_priv *priv; };
+#define guard(type) assert_unlocked
+#define assert_unlocked(p) assert(!*(p))
+#define container_of(p,t,m) ((t *)((char *)(p) - offsetof(t,m)))
+#define snd_soc_dai_get_drvdata(d) ((d)->priv)
+#define SNDRV_PCM_STREAM_PLAYBACK 0
+#define HDMI_CODEC_CHMAP_IDX_UNKNOWN -1
+#define INIT_WORK(w,f) ((w)->fn = (f))
+#define snd_pcm_stop_xrun(s) ((s)->xruns++)
+#define mutex_lock(p) assert(!(*(p))++)
+#define mutex_unlock(p) assert((*(p))-- == 1)
+#define dev_err(...) ((void)0)
+#define snd_parse_eld(...) assert(0)
+#define hdmi_codec_eld_chmap(...) assert(0)
+#define snd_pcm_hw_constraint_eld(...) (-EINVAL)
+static void cancel_work_sync(struct work_struct *w)
+{
+	w->pending = false;
+}
+static int last_requests;
+static void detach(void *parent, void *data)
+{
+	struct snps_hdmirx_dev *rx = data;
+
+	assert(parent == data);
+	if (rx->capture_xrun) {
+		/* The provider can submit one last request before it detaches. */
+		rx->capture_xrun->pending = true;
+		last_requests++;
+	}
+	rx->capture_xrun = NULL;
+}
+
+/* DRIVER */
+
+int main(void)
+{
+	struct snps_hdmirx_dev rx = {0};
+	struct device dev = { &rx };
+	struct ops ops = { .hook_capture_xrun = hdmirx_hook_capture_xrun,
+			   .audio_shutdown = detach };
+	struct hdmi_codec_priv h = { .hcd = { .ops = &ops, .data = &rx } };
+	struct snd_soc_dai dai = { &dev, &h };
+	struct snd_pcm_runtime runtime = { .state = 3 };
+	struct snd_pcm_substream s = { .stream = 1, .runtime = &runtime };
+	struct snd_pcm_substream next = { .stream = 1, .runtime = &runtime }, tx = {0};
+
+	assert(!hdmi_codec_startup(&s, &dai));
+	assert(!rx.capture_xrun);
+	hdmi_codec_shutdown(&s, &dai);
+	h.hcd.capture_xrun = true;
+	assert(!hdmi_codec_startup(&tx, &dai));
+	assert(!rx.capture_xrun);
+	hdmi_codec_shutdown(&tx, &dai);
+	assert(!hdmi_codec_startup(&s, &dai));
+	assert(hdmi_codec_startup(&next, &dai) == -EINVAL);
+	assert(rx.capture_xrun == &h.capture_xrun);
+	rx.capture_xrun->fn(rx.capture_xrun);
+	assert(s.xruns == 1 && !next.xruns);
+	rx.capture_xrun->pending = true;
+	hdmi_codec_shutdown(&s, &dai);
+	assert(last_requests == 1);
+	assert(!rx.capture_xrun && !h.capture && !h.capture_xrun.pending);
+	assert(!hdmi_codec_startup(&next, &dai));
+	rx.capture_xrun->fn(rx.capture_xrun);
+	assert(s.xruns == 1 && next.xruns == 1);
+	assert(!h.capture_xrun.pending);
+	hdmi_codec_shutdown(&next, &dai);
+	assert(last_requests == 2 && !h.capture_xrun.pending);
+}

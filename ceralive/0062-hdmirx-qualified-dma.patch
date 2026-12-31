@@ -1,0 +1,347 @@
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 5cec22f..f9efba7 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -51,6 +51,8 @@
+ #define HDMIRX_PLANE_Y					0
+ #define HDMIRX_PLANE_CBCR				1
+ #define FILTER_FRAME_CNT				6
++#define DMA_STABLE_FRAMES				30
++#define DMA_LOCK_FRAMES					2
+ 
+ static int debug;
+ module_param(debug, int, 0644);
+@@ -211,6 +213,12 @@ struct snps_hdmirx_dev {
+ 	 * reset_control_reset(), and none of those sleep.
+ 	 */
+ 	raw_spinlock_t rst_lock; /* to lock register access */
++	u32 link_generation;
++	u16 dma_htotal;
++	bool have_avi;
++	u8 dma_vic;
++	u8 dma_hdmi_vic;
++	u8 stable_frames;
+ 	u8 edid[EDID_NUM_BLOCKS_MAX * EDID_BLOCK_SIZE];
+ };
+ 
+@@ -247,6 +255,10 @@ static void hdmirx_reset_dma(struct snps_hdmirx_dev *hdmirx_dev)
+ {
+ 	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
+ 
++	hdmirx_dev->link_generation++;
++	hdmirx_dev->have_avi = false;
++	hdmirx_dev->dma_vic = 0;
++	hdmirx_dev->stable_frames = 0;
+ 	reset_control_reset(hdmirx_dev->resets[0].rstc);
+ }
+ 
+@@ -1523,7 +1535,7 @@ static void hdmirx_dma_config(struct snps_hdmirx_dev *hdmirx_dev)
+ 
+ 	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG7,
+ 			   LOCK_FRAME_NUM_MASK,
+-			   LOCK_FRAME_NUM(2));
++			   LOCK_FRAME_NUM(DMA_LOCK_FRAMES));
+ 	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG1,
+ 			   UV_WID_MASK | Y_WID_MASK | ABANDON_EN,
+ 			   UV_WID(1) | Y_WID(2) | ABANDON_EN);
+@@ -1892,6 +1904,21 @@ static void return_all_buffers(struct hdmirx_stream *stream,
+ 	spin_unlock_irqrestore(&stream->vbq_lock, flags);
+ }
+ 
++static void hdmirx_dma_restore_lock(struct snps_hdmirx_dev *rx)
++{
++	u32 val;
++
++	lockdep_assert_held(&rx->rst_lock);
++	if (!rx->dma_vic)
++		return;
++
++	val = readl(rx->regs + DMA_CONFIG7);
++	val = (val & ~LOCK_FRAME_NUM_MASK) | LOCK_FRAME_NUM(DMA_LOCK_FRAMES);
++	writel(val, rx->regs + DMA_CONFIG7);
++	rx->dma_vic = 0;
++	rx->stable_frames = 0;
++}
++
+ static void hdmirx_stop_streaming(struct vb2_queue *queue)
+ {
+ 	struct hdmirx_stream *stream = vb2_get_drv_priv(queue);
+@@ -1911,11 +1938,156 @@ static void hdmirx_stop_streaming(struct vb2_queue *queue)
+ 			 __func__);
+ 
+ 	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG6, HDMIRX_DMA_EN, 0);
++	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
++		hdmirx_dma_restore_lock(hdmirx_dev);
++	}
+ 	return_all_buffers(stream, VB2_BUF_STATE_ERROR);
+ 	mutex_unlock(&hdmirx_dev->stream_lock);
+ 	v4l2_dbg(1, debug, v4l2_dev, "stream stopping finished\n");
+ }
+ 
++/* The clock monitor measures a quarter of the TMDS rate in kHz. */
++static bool hdmirx_clock_matches(const struct v4l2_bt_timings *bt, u64 clock)
++{
++	u64 nominal = bt->pixelclock;
++	/* Allow 50 ppm of source skew plus one monitor tick. */
++	u64 tolerance = div_u64(nominal, 20000) + 4000;
++
++	if (abs_diff(clock, nominal) <= tolerance)
++		return true;
++
++	return (bt->flags & V4L2_DV_FL_CAN_REDUCE_FPS) &&
++	       abs_diff(clock, div_u64(nominal * 1000, 1001)) <= tolerance;
++}
++
++/* A non-integral number of quarter-rate clock ticks can round either way. */
++static bool hdmirx_htotal_matches(u32 nominal, u32 measured)
++{
++	return measured == nominal || measured == round_down(nominal, 4) ||
++	       measured == round_up(nominal, 4);
++}
++
++/* Reading the header latches the packet body. Only HDMI video format 1
++ * carries an HDMI VIC, in a five-byte vendor InfoFrame.
++ */
++static u8 hdmirx_vendor_vic(struct snps_hdmirx_dev *rx)
++{
++	union hdmi_infoframe frame;
++	u8 pkt[9] = { HDMI_INFOFRAME_TYPE_VENDOR };
++	u32 header, body;
++
++	lockdep_assert_held(&rx->rst_lock);
++	header = readl(rx->regs + PKTDEC_VSIF_PH2_1);
++	pkt[1] = header;
++	pkt[2] = header >> 8;
++	body = readl(rx->regs + PKTDEC_VSIF_PB3_0);
++	pkt[3] = body;
++	pkt[4] = body >> 8;
++	pkt[5] = body >> 16;
++	pkt[6] = body >> 24;
++	body = readl(rx->regs + PKTDEC_VSIF_PB7_4);
++	pkt[7] = body;
++	pkt[8] = body >> 8;
++	if (pkt[2] != 5 || pkt[7] != 0x20 ||
++	    hdmi_infoframe_unpack(&frame, pkt, sizeof(pkt)))
++		return 0;
++
++	return frame.vendor.hdmi.vic;
++}
++
++static u8 hdmirx_cea_from_hdmi(u8 vic)
++{
++	const struct v4l2_dv_timings *t;
++	u32 flags = V4L2_DV_FL_HAS_HDMI_VIC | V4L2_DV_FL_HAS_CEA861_VIC;
++
++	for (t = v4l2_dv_timings_presets; t->bt.width; t++)
++		if ((t->bt.flags & flags) == flags && t->bt.hdmi_vic == vic)
++			return t->bt.cea861_vic;
++
++	return 0;
++}
++
++static bool hdmirx_dma_mode_valid(struct snps_hdmirx_dev *rx,
++				  const struct v4l2_bt_timings *bt, u8 vic, u32 htotal)
++{
++	u32 fmt, size, total;
++
++	lockdep_assert_held(&rx->rst_lock);
++	fmt = readl(rx->regs + DMA_STATUS11);
++	size = readl(rx->regs + DMA_STATUS2);
++	total = readl(rx->regs + DMA_STATUS3);
++	readl(rx->regs + PKTDEC_AVIIF_PH2_1);
++
++	return (readl(rx->regs + DEFRAMER_STATUS) & OPMODE_STS_MASK) &&
++	       (readl(rx->regs + PKTDEC_AVIIF_PB7_4) & 0xff) == (rx->dma_hdmi_vic ? 0 : vic) &&
++	       (!rx->dma_hdmi_vic || hdmirx_vendor_vic(rx) == rx->dma_hdmi_vic) &&
++	       (fmt & HDMIRX_FORMAT_MASK) == HDMIRX_RGB888 &&
++	       FIELD_GET(HDMIRX_COLOR_DEPTH_MASK, fmt) == 4 &&
++	       !(FIELD_GET(HDMIRX_TYPE_MASK, fmt) & 1) &&
++	       (size >> 16) == bt->width && (size & 0xffff) == bt->height &&
++	       hdmirx_htotal_matches(htotal, total >> 16) &&
++	       (total & 0xffff) == V4L2_DV_BT_FRAME_HEIGHT(bt) &&
++	       (readl(rx->regs + MAINUNIT_STATUS) & TMDSVALID_STABLE_ST) &&
++	       (readl(rx->regs + CMU_STATUS) & TMDSQPCLK_LOCKED_ST) &&
++	       (readl(rx->regs + DMA_STATUS10) & HDMIRX_LOCK);
++}
++
++static void hdmirx_dma_set_vic(struct snps_hdmirx_dev *rx,
++			       const struct v4l2_bt_timings *bt)
++{
++	struct v4l2_dv_timings cea;
++	union hdmi_infoframe frame;
++	u8 aviif[3 + 7 * 4];
++	u32 generation, val, htotal = 0;
++	u8 hdmi_vic = 0, vic = 0;
++
++	scoped_guard(raw_spinlock_irqsave, &rx->rst_lock) {
++		generation = rx->link_generation;
++	}
++	hdmirx_read_avi_infoframe(rx, aviif);
++	if (!hdmi_infoframe_unpack(&frame, aviif, sizeof(aviif)) &&
++	    frame.avi.colorspace == HDMI_COLORSPACE_RGB && !frame.avi.pixel_repeat &&
++	    !bt->interlaced) {
++		vic = frame.avi.video_code;
++		if (!vic) {
++			/* Packet status was cleared when acquiring this link. */
++			scoped_guard(raw_spinlock_irqsave, &rx->rst_lock) {
++				if (readl(rx->regs + PKT_2_INT_STATUS) & PKTDEC_VSIF_RCV_IRQ)
++					hdmi_vic = hdmirx_vendor_vic(rx);
++			}
++			if (hdmi_vic)
++				vic = hdmirx_cea_from_hdmi(hdmi_vic);
++		}
++		if (!vic || !v4l2_find_dv_timings_cea861_vic(&cea, vic) ||
++		    cea.bt.interlaced || bt->width != cea.bt.width || bt->height != cea.bt.height ||
++		    V4L2_DV_BT_FRAME_HEIGHT(bt) != V4L2_DV_BT_FRAME_HEIGHT(&cea.bt) ||
++		    !hdmirx_clock_matches(&cea.bt, bt->pixelclock))
++			vic = 0;
++		if (vic) {
++			htotal = V4L2_DV_BT_FRAME_WIDTH(&cea.bt);
++			if (!hdmirx_htotal_matches(htotal, V4L2_DV_BT_FRAME_WIDTH(bt)))
++				vic = 0;
++		}
++	}
++
++	guard(raw_spinlock_irqsave)(&rx->rst_lock);
++	if (generation != rx->link_generation || !rx->have_avi ||
++	    (readl(rx->regs + DMA_CONFIG6) & HDMIRX_DMA_EN))
++		return;
++	rx->dma_hdmi_vic = hdmi_vic;
++	val = readl(rx->regs + CMU_TMDSQPCLK_FREQ);
++	if (vic && (!hdmirx_dma_mode_valid(rx, bt, vic, htotal) ||
++		    abs_diff(bt->pixelclock, 4000ULL * val) > 4000 ||
++		    !hdmirx_clock_matches(&cea.bt, 4000ULL * val)))
++		vic = 0;
++
++	val = readl(rx->regs + DMA_CONFIG9);
++	writel((val & ~VIC_VAL_MASK) | vic, rx->regs + DMA_CONFIG9);
++	rx->dma_htotal = htotal;
++	rx->dma_vic = vic;
++	rx->stable_frames = 0;
++}
++
+ static int hdmirx_start_streaming(struct vb2_queue *queue, unsigned int count)
+ {
+ 	struct hdmirx_stream *stream = vb2_get_drv_priv(queue);
+@@ -1976,6 +2148,7 @@ static int hdmirx_start_streaming(struct vb2_queue *queue, unsigned int count)
+ 
+ 	hdmirx_writel(hdmirx_dev, DMA_CONFIG5, 0xffffffff);
+ 	hdmirx_writel(hdmirx_dev, CED_DYN_CONTROL, 0x1);
++	hdmirx_dma_set_vic(hdmirx_dev, bt);
+ 	hdmirx_update_bits(hdmirx_dev, DMA_CONFIG4,
+ 			   LINE_FLAG_INT_EN |
+ 			   HDMIRX_DMA_IDLE_INT |
+@@ -2426,6 +2599,46 @@ LINE_FLAG_OUT:
+ 	*handled = true;
+ }
+ 
++static void hdmirx_dma_qualify(struct snps_hdmirx_dev *rx, u32 status)
++{
++	u32 errors = status & GENMASK(6, 0);
++	u32 val;
++
++	guard(raw_spinlock_irqsave)(&rx->rst_lock);
++	if (!rx->dma_vic)
++		return;
++
++	/* The first frames, including startup FIFO overruns, are discarded. */
++	if (!rx->stable_frames && rx->stream.line_flag_int_cnt <= FILTER_FRAME_CNT &&
++	    !(errors & ~FIFO_OVERFLOW_INT_EN))
++		return;
++	/* Use the interrupt status, not sticky FIFO state from startup. */
++	if (errors) {
++		hdmirx_dma_restore_lock(rx);
++		return;
++	}
++	if (!(status & HDMIRX_DMA_IDLE_INT))
++		return;
++
++	if (!(readl(rx->regs + DMA_CONFIG6) & HDMIRX_DMA_EN) ||
++	    !(readl(rx->regs + DMA_CONFIG1) & ABANDON_EN) ||
++	    (readl(rx->regs + DMA_CONFIG9) & VIC_VAL_MASK) != rx->dma_vic ||
++	    !hdmirx_dma_mode_valid(rx, &rx->timings.bt, rx->dma_vic, rx->dma_htotal)) {
++		hdmirx_dma_restore_lock(rx);
++		return;
++	}
++
++	/*
++	 * Requiring lock again on an already qualified input can interrupt
++	 * DMA every 65536 frames. Keep rejecting unlocked input.
++	 */
++	if (rx->stable_frames < DMA_STABLE_FRAMES &&
++	    ++rx->stable_frames == DMA_STABLE_FRAMES) {
++		val = readl(rx->regs + DMA_CONFIG7);
++		writel(val & ~LOCK_FRAME_NUM_MASK, rx->regs + DMA_CONFIG7);
++	}
++}
++
+ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
+ {
+ 	struct snps_hdmirx_dev *hdmirx_dev = dev_id;
+@@ -2455,6 +2668,7 @@ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
+ 		return IRQ_HANDLED;
+ 	}
+ 
++	hdmirx_dma_qualify(hdmirx_dev, dma_stat1);
+ 	if (dma_stat1 & HDMIRX_DMA_IDLE_INT)
+ 		dma_idle_int_handler(hdmirx_dev, &handled);
+ 
+@@ -2477,7 +2691,8 @@ static int hdmirx_wait_signal_lock(struct snps_hdmirx_dev *hdmirx_dev)
+ 	struct v4l2_device *v4l2_dev = &hdmirx_dev->v4l2_dev;
+ 	u32 mu_status, scdc_status, dma_st10, cmu_st;
+ 	bool ratio_retry_done = false;
+-	u32 i, j = 0;
++	bool got_avi = true;
++	u32 generation, i, j = 0;
+ 
+ retry:
+ 	for (i = 1; i < WAIT_SIGNAL_LOCK_TIME; i++) {
+@@ -2569,6 +2784,10 @@ retry:
+ 	hdmirx_writel(hdmirx_dev, GLOBAL_SWRESET_REQUEST, DATAPATH_SWRESETREQ);
+ 
+ 	reinit_completion(&hdmirx_dev->avi_pkt_rcv);
++	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
++		generation = hdmirx_dev->link_generation;
++		hdmirx_dev->have_avi = false;
++	}
+ 	hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR, 0xffffffff);
+ 	hdmirx_update_bits(hdmirx_dev, PKT_2_INT_MASK_N,
+ 			   PKTDEC_AVIIF_RCV_IRQ, PKTDEC_AVIIF_RCV_IRQ);
+@@ -2576,11 +2795,15 @@ retry:
+ 	if (!wait_for_completion_timeout(&hdmirx_dev->avi_pkt_rcv,
+ 					 msecs_to_jiffies(300))) {
+ 		v4l2_err(v4l2_dev, "%s wait avi_pkt_rcv failed\n", __func__);
++		got_avi = false;
+ 		hdmirx_update_bits(hdmirx_dev, PKT_2_INT_MASK_N,
+ 				   PKTDEC_AVIIF_RCV_IRQ, 0);
+ 	}
+ 
+ 	hdmirx_reset_dma(hdmirx_dev);
++	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
++		hdmirx_dev->have_avi = got_avi && generation + 1 == hdmirx_dev->link_generation;
++	}
+ 	msleep(500);
+ 	hdmirx_format_change(hdmirx_dev);
+ 
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.h b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.h
+index 7724eee..2e22d4a 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.h
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.h
+@@ -236,6 +236,9 @@
+ #define PKTDEC_ACR_PH2_1			0x1100
+ #define PKTDEC_ACR_PB3_0			0x1104
+ #define PKTDEC_ACR_PB7_4			0x1108
++#define PKTDEC_VSIF_PH2_1			0x11e0
++#define PKTDEC_VSIF_PB3_0			0x11e4
++#define PKTDEC_VSIF_PB7_4			0x11e8
+ #define PKTDEC_AVIIF_PH2_1			0x1200
+ #define PKTDEC_AVIIF_PB3_0			0x1204
+ #define PKTDEC_AVIIF_PB7_4			0x1208
+@@ -391,6 +394,7 @@
+ #define PKT_1_INT_MASK_N			0x5094
+ #define PKT_1_INT_CLEAR				0x5098
+ #define PKT_2_INT_STATUS			0x50a0
++#define PKTDEC_VSIF_RCV_IRQ			BIT(10)
+ #define PKTDEC_ACR_RCV_IRQ			BIT(3)
+ #define PKT_2_INT_MASK_N			0x50a4
+ #define PKTDEC_AVIIF_RCV_IRQ			BIT(11)

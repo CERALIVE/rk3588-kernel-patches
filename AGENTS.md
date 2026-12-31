@@ -70,6 +70,7 @@ Read the [full CI contract](docs/agents/ci.md) and workflow for candidate-matrix
 - Downstream patches_commit pins an immutable 40-character SHA; consumers pin the same kernel tag.
 - kernel-pin.env owns every coordinate; workflows read it, never restate pins; verify commit AND annotated tag object.
 - Never hand-edit patches/; regenerate from source lanes and context-only rebase rules.
+- Name only the target kernel in generated headers. Preserve island Origin trailers.
 - upstream/ stays byte-identical; never put first-party, backported or island content there.
 - island/ assets stay byte-preserved with Island(tag, commit, asset_sha256) provenance; base conflicts need a new island release.
 - Island and payload verifiers stay independent of build-series.py; regenerate headers and verify the release tuple.
@@ -81,6 +82,16 @@ Read the [full CI contract](docs/agents/ci.md) and workflow for candidate-matrix
 - rebase rules never touch +/- lines; first-party revisions need intent ledgers; other payload drift needs a fresh fixup or STOP.
 - system-uncached is a userspace ABI: never rename or alias it; permissions stay in udev; hardware proof is mandatory.
 - Never restore ASoC callbacks/control mutex use in the audio worker; preserve RK3588 HDMI-IN and both boards' DT wiring.
+- Keep audio reconnect and resume fixes separate from the original worker and channel patches. See `docs/REBASE-v7.2.md`.
+- Test consumer clock return with `tests/i2s-clock-return.sh`. Keep 0083 in the archive only. See `docs/I2S-RX-START.md`.
+- Keep clockless profile setup separate from sample delivery. Test delayed RX against STOP and unplug before board qualification.
+- Keep capture XRUN work in hdmi-codec. Run `tests/test_hdmirx_audio_v4.py --tree TREE` via Python for reconnect and teardown.
+- Preserve the distinction between missing clock data and confirmed unsupported HDMI transport. See `tests/test_hdmirx_audio_v4.py`.
+- Verify late signal and lost lock on the applied receiver with `tests/test-link-recovery.sh`.
+- Exercise faulted buffer delivery and timing retries on the applied driver with `tests/hdmirx-dma.sh`.
+- Test isolated and sustained channel error IRQs with `tests/hdmirx-ced.sh`; board protocol: `docs/HDMIRX-CED.md`.
+- Check link and buffer layout at start and keep video state through final close. Run `tests/hdmirx-start.sh` and `tests/hdmirx-lifetime.sh` on the applied tree.
+- Keep completion IRQs live through link-work drain and packet reads atomic; run the applied HDMI gates in `scripts/apply.sh`. See `docs/REBASE-v7.2.md`.
 - Never claim 0050 fixes RGA2 SError or invent its Fixes tag; quote board results only with matching pasted transcripts/base.
 - Keep N/A board legs; never tick unrun work or claim mock/code evidence as hardware qualification or the MIT licence branch.
 - Kernel bumps need preflight --head and a new REBASE ledger; Armbian mapping is informational, never sovereign pin authority.

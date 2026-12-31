@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 05:38:00 +0000
+Subject: [PATCH 61/88] media: synopsys: hdmirx: serialize packet header and body reads
+
+A header read selects the shared packet snapshot. Hold the register
+lock across each AVI, audio information and clock recovery packet
+so readers cannot change the selection under one another.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0061-hdmirx-packet-snapshots.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 1aab95a..5cec22f 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -1198,13 +1198,16 @@ static void hdmirx_read_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev,
+ 	unsigned int i, b, itr = 0;
+ 	u32 val;
+ 
++	/* Reading another packet header replaces the shared snapshot. */
++	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
++
+ 	aviif[itr++] = HDMI_INFOFRAME_TYPE_AVI;
+-	val = hdmirx_readl(hdmirx_dev, PKTDEC_AVIIF_PH2_1);
++	val = readl(hdmirx_dev->regs + PKTDEC_AVIIF_PH2_1);
+ 	aviif[itr++] = val & 0xff;
+ 	aviif[itr++] = (val >> 8) & 0xff;
+ 
+ 	for (i = 0; i < 7; i++) {
+-		val = hdmirx_readl(hdmirx_dev, PKTDEC_AVIIF_PB3_0 + 4 * i);
++		val = readl(hdmirx_dev->regs + PKTDEC_AVIIF_PB3_0 + 4 * i);
+ 
+ 		for (b = 0; b < 4; b++)
+ 			aviif[itr++] = (val >> (8 * b)) & 0xff;
+@@ -3133,9 +3136,11 @@ static u32 hdmirx_audio_fs(struct snps_hdmirx_dev *hdmirx_dev)
+ 	u32 acr_pb3_0, acr_pb7_4;
+ 
+ 	tmdsqpclk_freq = hdmirx_readl(hdmirx_dev, CMU_TMDSQPCLK_FREQ);
+-	hdmirx_readl(hdmirx_dev, PKTDEC_ACR_PH2_1);
+-	acr_pb3_0 = hdmirx_readl(hdmirx_dev, PKTDEC_ACR_PB3_0);
+-	acr_pb7_4 = hdmirx_readl(hdmirx_dev, PKTDEC_ACR_PB7_4);
++	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
++		readl(hdmirx_dev->regs + PKTDEC_ACR_PH2_1);
++		acr_pb3_0 = readl(hdmirx_dev->regs + PKTDEC_ACR_PB3_0);
++		acr_pb7_4 = readl(hdmirx_dev->regs + PKTDEC_ACR_PB7_4);
++	}
+ 	/*
+ 	 * The packet decoder stores the ACR subpacket bytes with packet byte
+ 	 * 0 in register bits [7:0], so byte-reverse each word to line the
+@@ -3200,8 +3205,10 @@ static int hdmirx_audio_set_fs(struct snps_hdmirx_dev *hdmirx_dev, u32 fs)
+ 
+ static u32 hdmirx_audio_channels(struct snps_hdmirx_dev *hdmirx_dev)
+ {
+-	hdmirx_readl(hdmirx_dev, PKTDEC_AUDIF_PH2_1);
+-	return ((hdmirx_readl(hdmirx_dev, PKTDEC_AUDIF_PB3_0) >> 8) & 7) + 1;
++	guard(raw_spinlock_irqsave)(&hdmirx_dev->rst_lock);
++
++	readl(hdmirx_dev->regs + PKTDEC_AUDIF_PH2_1);
++	return ((readl(hdmirx_dev->regs + PKTDEC_AUDIF_PB3_0) >> 8) & 7) + 1;
+ }
+ 
+ static void hdmirx_audio_route(struct snps_hdmirx_dev *hdmirx_dev, u32 channels)

@@ -1,0 +1,253 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 18:35:00 +0000
+Subject: [PATCH 79/88] media: synopsys: hdmirx: check lock across initial discovery and settling
+
+A stable source can lock before the interrupt is unmasked.
+Always queue initial discovery. Refuse timer setup failure
+and recheck the link before reporting a usable mode.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0079-hdmirx-lock-acquisition.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 74f11f8..e1deb96 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -739,11 +739,14 @@ static void hdmirx_interrupts_setup(struct snps_hdmirx_dev *hdmirx_dev, bool en)
+ 
+ 	disable_irq(hdmirx_dev->hdmi_irq);
+ 
+-	/* Note: In DVI mode, it needs to be written twice to take effect. */
+-	hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_0_INT_CLEAR, 0xffffffff);
+-	hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_2_INT_CLEAR, 0xffffffff);
+-	hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_0_INT_CLEAR, 0xffffffff);
+-	hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_2_INT_CLEAR, 0xffffffff);
++	/* Preserve transitions that arrived between qualification and rearm. */
++	if (!en) {
++		/* DVI requires two clears. */
++		hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_0_INT_CLEAR, 0xffffffff);
++		hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_2_INT_CLEAR, 0xffffffff);
++		hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_0_INT_CLEAR, 0xffffffff);
++		hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_2_INT_CLEAR, 0xffffffff);
++	}
+ 	hdmirx_clear_interrupt(hdmirx_dev, AVPUNIT_0_INT_CLEAR, 0xffffffff);
+ 
+ 	if (en) {
+@@ -1183,7 +1186,7 @@ static int hdmirx_phy_config(struct snps_hdmirx_dev *hdmirx_dev)
+ 	return 0;
+ }
+ 
+-static void hdmirx_controller_init(struct snps_hdmirx_dev *hdmirx_dev)
++static int hdmirx_controller_init(struct snps_hdmirx_dev *hdmirx_dev)
+ {
+ 	const unsigned long iref_clk_freq_hz = 428571429;
+ 	struct device *dev = hdmirx_dev->dev;
+@@ -1197,8 +1200,13 @@ static void hdmirx_controller_init(struct snps_hdmirx_dev *hdmirx_dev)
+ 	hdmirx_writel(hdmirx_dev, GLOBAL_TIMER_REF_BASE, iref_clk_freq_hz);
+ 
+ 	if (!wait_for_completion_timeout(&hdmirx_dev->timer_base_lock,
+-					 msecs_to_jiffies(20)))
++					 msecs_to_jiffies(20))) {
++		hdmirx_update_bits(hdmirx_dev, MAINUNIT_0_INT_MASK_N,
++				   TIMER_BASE_LOCKED_IRQ, 0);
++		synchronize_irq(hdmirx_dev->hdmi_irq);
+ 		dev_err(dev, "%s wait timer base lock failed\n", __func__);
++		return -ETIMEDOUT;
++	}
+ 
+ 	hdmirx_update_bits(hdmirx_dev, CMU_CONFIG0,
+ 			   TMDSQPCLK_STABLE_FREQ_MARGIN_MASK |
+@@ -1220,6 +1228,7 @@ static void hdmirx_controller_init(struct snps_hdmirx_dev *hdmirx_dev)
+ 	hdmirx_update_bits(hdmirx_dev, DEFRAMER_CONFIG0,
+ 			   VS_REMAPFILTER_EN_QST | VS_FILTER_ORDER_QST_MASK,
+ 			   VS_REMAPFILTER_EN_QST | VS_FILTER_ORDER_QST(0x3));
++	return 0;
+ }
+ 
+ static void hdmirx_get_colordepth(struct snps_hdmirx_dev *hdmirx_dev)
+@@ -1620,7 +1629,7 @@ static void hdmirx_dma_config(struct snps_hdmirx_dev *hdmirx_dev)
+ 			   UV_WID(1) | Y_WID(2) | ABANDON_EN);
+ }
+ 
+-static void hdmirx_submodule_init(struct snps_hdmirx_dev *hdmirx_dev)
++static int hdmirx_submodule_init(struct snps_hdmirx_dev *hdmirx_dev)
+ {
+ 	/* Note: if not config HDCP2_CONFIG, there will be some errors; */
+ 	hdmirx_update_bits(hdmirx_dev, HDCP2_CONFIG,
+@@ -1628,7 +1637,7 @@ static void hdmirx_submodule_init(struct snps_hdmirx_dev *hdmirx_dev)
+ 			   HDCP2_SWITCH_OVR_EN,
+ 			   HDCP2_SWITCH_OVR_EN);
+ 	hdmirx_scdc_init(hdmirx_dev);
+-	hdmirx_controller_init(hdmirx_dev);
++	return hdmirx_controller_init(hdmirx_dev);
+ }
+ 
+ static int hdmirx_enum_input(struct file *file, void *priv,
+@@ -2852,10 +2861,23 @@ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
+ 	return IRQ_HANDLED;
+ }
+ 
++/*
++ * Mode IRQs are masked during acquisition. A drop and relock can leave
++ * all three levels high again, but it still invalidates the AVI receipt.
++ */
++static bool hdmirx_lock_changed(struct snps_hdmirx_dev *rx)
++{
++	return !tx_5v_power_present(rx) || signal_not_lock(rx) ||
++	       (hdmirx_readl(rx, MAINUNIT_0_INT_STATUS) &
++		(TMDSQPCLK_OFF_CHG | TMDSQPCLK_LOCKED_CHG)) ||
++	       (hdmirx_readl(rx, MAINUNIT_2_INT_STATUS) & TMDSVALID_STABLE_CHG);
++}
++
+ static int hdmirx_wait_signal_lock(struct snps_hdmirx_dev *hdmirx_dev)
+ {
+ 	struct v4l2_device *v4l2_dev = &hdmirx_dev->v4l2_dev;
+ 	u32 mu_status, scdc_status, dma_st10, cmu_st;
++	unsigned long remaining, slice;
+ 	bool ratio_retry_done = false;
+ 	bool got_avi = true;
+ 	u32 generation, i, j = 0;
+@@ -2874,6 +2896,17 @@ retry:
+ 		else
+ 			j = 0;
+ 
++		/* Discard the initial rising edge, never changes during the wait. */
++		if (j == 1) {
++			int n;
++
++			for (n = 0; n < 2; n++) {
++				hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_0_INT_CLEAR,
++						       TMDSQPCLK_OFF_CHG | TMDSQPCLK_LOCKED_CHG);
++				hdmirx_clear_interrupt(hdmirx_dev, MAINUNIT_2_INT_CLEAR,
++						       TMDSVALID_STABLE_CHG);
++			}
++		}
+ 		if (j > WAIT_LOCK_STABLE_TIME)
+ 			break;
+ 
+@@ -2962,23 +2995,46 @@ retry:
+ 	hdmirx_update_bits(hdmirx_dev, PKT_2_INT_MASK_N,
+ 			   PKTDEC_AVIIF_RCV_IRQ, PKTDEC_AVIIF_RCV_IRQ);
+ 
+-	if (!wait_for_completion_timeout(&hdmirx_dev->avi_pkt_rcv,
+-					 msecs_to_jiffies(300))) {
++	/* Keep the full AVI budget for DVI, but stop waiting on a lost link. */
++	remaining = msecs_to_jiffies(300);
++	while (remaining) {
++		slice = min(remaining, msecs_to_jiffies(50));
++		if (wait_for_completion_timeout(&hdmirx_dev->avi_pkt_rcv, slice))
++			break;
++		if (signal_not_lock(hdmirx_dev)) {
++			hdmirx_update_bits(hdmirx_dev, PKT_2_INT_MASK_N,
++					   PKTDEC_AVIIF_RCV_IRQ, 0);
++			return -ENOLCK;
++		}
++		remaining -= slice;
++	}
++	if (!remaining) {
+ 		v4l2_err(v4l2_dev, "%s wait avi_pkt_rcv failed\n", __func__);
+ 		got_avi = false;
+ 		hdmirx_update_bits(hdmirx_dev, PKT_2_INT_MASK_N,
+ 				   PKTDEC_AVIIF_RCV_IRQ, 0);
+ 	}
+ 
++	if (hdmirx_lock_changed(hdmirx_dev))
++		return -ENOLCK;
+ 	hdmirx_reset_dma(hdmirx_dev);
+ 	if (hdmirx_pulse_axi(hdmirx_dev))
+ 		return -EIO;
++	msleep(500);
++	if (hdmirx_lock_changed(hdmirx_dev))
++		return -ENOLCK;
++
++	/* Arm before the last sample: subsequent changes reach the IRQ handler. */
++	hdmirx_interrupts_setup(hdmirx_dev, true);
++	if (hdmirx_lock_changed(hdmirx_dev))
++		return -ENOLCK;
+ 	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
++		if (generation + 1 != hdmirx_dev->link_generation)
++			return -ENOLCK;
+ 		/* work_lock keeps STREAMON out until DMA configuration is complete. */
+-		hdmirx_dev->link_ready = generation + 1 == hdmirx_dev->link_generation;
+-		hdmirx_dev->have_avi = got_avi && hdmirx_dev->link_ready;
++		hdmirx_dev->link_ready = true;
++		hdmirx_dev->have_avi = got_avi;
+ 	}
+-	msleep(500);
+ 	hdmirx_format_change(hdmirx_dev);
+ 
+ 	return 0;
+@@ -3003,28 +3059,30 @@ static void hdmirx_plugin(struct snps_hdmirx_dev *hdmirx_dev)
+ 		return;
+ 	}
+ 
+-	hdmirx_submodule_init(hdmirx_dev);
++	hdmirx_interrupts_setup(hdmirx_dev, false);
++	if (hdmirx_submodule_init(hdmirx_dev))
++		goto failed;
+ 	hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED,
+ 			   POWERPROVIDED);
+ 	/* The packet registers can still contain the previous source's ACR. */
+ 	hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR,
+ 			       PKTDEC_ACR_RCV_CLEAR | PKTDEC_AUDIF_RCV_CLEAR);
+ 	hdmirx_hpd_ctrl(hdmirx_dev, true);
+-	if (hdmirx_phy_config(hdmirx_dev)) {
+-		hdmirx_interrupts_setup(hdmirx_dev, false);
+-		hdmirx_hpd_ctrl(hdmirx_dev, false);
+-		hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED, 0);
+-		hdmirx_retry_link(hdmirx_dev);
+-		return;
+-	}
+-	hdmirx_interrupts_setup(hdmirx_dev, true);
++	if (hdmirx_phy_config(hdmirx_dev))
++		goto failed;
+ 
+ 	hdmirx_dev->plugged = true;
+ 	hdmirx_audio_link(hdmirx_dev, true);
+-	/* The lock edge may already have passed during recovery. */
+-	if (hdmirx_dev->link_retries)
+-		queue_delayed_work(system_dfl_wq, &hdmirx_dev->delayed_work_res_change,
+-				   msecs_to_jiffies(50));
++	/* Lock may already be high. Discovery cannot depend on another edge. */
++	queue_delayed_work(system_dfl_wq, &hdmirx_dev->delayed_work_res_change,
++			   msecs_to_jiffies(50));
++	return;
++
++failed:
++	hdmirx_interrupts_setup(hdmirx_dev, false);
++	hdmirx_hpd_ctrl(hdmirx_dev, false);
++	hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED, 0);
++	hdmirx_retry_link(hdmirx_dev);
+ }
+ 
+ static void hdmirx_delayed_work_hotplug(struct work_struct *work)
+@@ -3065,9 +3123,8 @@ static void hdmirx_delayed_work_res_change(struct work_struct *work)
+ 		 __func__, plugin);
+ 	if (plugin && hdmirx_dev->plugged && hdmirx_dev->edid_blocks_written) {
+ 		hdmirx_interrupts_setup(hdmirx_dev, false);
+-		if (hdmirx_pulse_axi(hdmirx_dev))
++		if (hdmirx_pulse_axi(hdmirx_dev) || hdmirx_submodule_init(hdmirx_dev))
+ 			goto failed;
+-		hdmirx_submodule_init(hdmirx_dev);
+ 		hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED,
+ 				   POWERPROVIDED);
+ 		if (hdmirx_phy_config(hdmirx_dev) || hdmirx_wait_signal_lock(hdmirx_dev))
+@@ -3075,7 +3132,6 @@ static void hdmirx_delayed_work_res_change(struct work_struct *work)
+ 
+ 		hdmirx_dma_config(hdmirx_dev);
+ 		hdmirx_dev->link_retries = 0;
+-		hdmirx_interrupts_setup(hdmirx_dev, true);
+ 	}
+ 	mutex_unlock(&hdmirx_dev->work_lock);
+ 	return;

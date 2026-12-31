@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <Andres.cera@hotmail.com>
+Date: Thu, 31 Dec 2026 12:00:00 +0000
+Subject: [PATCH 88/88] media: synopsys: hdmirx: flag locked channel errors on captured frames
+
+A channel error threshold interrupt is not a change of video mode.
+Keep capture running when all three locks hold and report the
+damaged frame at DMA idle. Recover loss of lock or sustained errors.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0088-hdmirx-locked-channel-error.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -128,6 +128,7 @@
+ 	u32 line_flag_int_cnt;
+ 	u32 irq_stat;
+ 	bool frame_error;
++	atomic_t ced_frame; /* HDMI hard IRQ to DMA idle thread */
+ };
+ 
+ /*
+@@ -232,6 +233,8 @@
+ 	raw_spinlock_t rst_lock; /* to lock register access */
+ 	u32 link_generation;
+ 	bool link_ready;
++	u32 ced_count, ced_burst; /* HDMI IRQ only */
++	unsigned long ced_window;
+ 	u16 dma_htotal;
+ 	bool have_avi;
+ 	u8 dma_vic;
+@@ -2315,6 +2318,7 @@
+ 	WRITE_ONCE(stream->sequence, 0);
+ 	stream->frame_error = false;
+ 	stream->line_flag_int_cnt = 0;
++	atomic_set(&stream->ced_frame, 0);
+ 	stream->curr_buf = NULL;
+ 	stream->next_buf = NULL;
+ 	stream->irq_stat = 0;
+@@ -2493,9 +2497,24 @@
+ 	if (status & (CED_DYN_CNT_CH2_IRQ |
+ 		      CED_DYN_CNT_CH1_IRQ |
+ 		      CED_DYN_CNT_CH0_IRQ)) {
+-		process_signal_change(hdmirx_dev);
+-		v4l2_dbg(2, debug, v4l2_dev, "%s: avp0_st:%#x\n",
+-			 __func__, status);
++		unsigned long now = jiffies;
++
++		hdmirx_dev->ced_count++;
++		if (!hdmirx_dev->ced_burst || time_after_eq(now, hdmirx_dev->ced_window + HZ)) {
++			hdmirx_dev->ced_window = now;
++			hdmirx_dev->ced_burst = 0;
++		}
++		/* One corrupted frame isn't a mode change. Recover a lost
++		 * lock immediately, or a persistent run of channel errors.
++		 */
++		if (++hdmirx_dev->ced_burst >= 8 || signal_not_lock(hdmirx_dev)) {
++			hdmirx_dev->ced_burst = 0;
++			process_signal_change(hdmirx_dev);
++		} else {
++			atomic_set(&hdmirx_dev->stream.ced_frame, 1);
++		}
++		v4l2_dbg(2, debug, v4l2_dev, "%s: avp0_st:%#x count:%u\n",
++			 __func__, status, hdmirx_dev->ced_count);
+ 		*handled = true;
+ 	}
+ 
+@@ -2923,6 +2942,8 @@
+ 			 FIFO_OVERFLOW_INT_EN | FIFO_UNDERFLOW_INT_EN |
+ 			 HDMIRX_AXI_ERROR_INT_EN))
+ 		stream->frame_error = true;
++	if ((dma_stat1 & HDMIRX_DMA_IDLE_INT) && atomic_xchg(&stream->ced_frame, 0))
++		stream->frame_error = true;
+ 	hdmirx_dma_qualify(hdmirx_dev, dma_stat1);
+ 	if (dma_stat1 & HDMIRX_DMA_IDLE_INT) {
+ 		dma_idle_int_handler(hdmirx_dev, &handled);

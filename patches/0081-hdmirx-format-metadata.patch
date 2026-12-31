@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 18:37:00 +0000
+Subject: [PATCH 81/88] media: synopsys: hdmirx: respect NV24 padding and refresh color range
+
+Use twice the padded luma stride for contiguous NV24 chroma.
+Recheck color range in process context without restarting DMA.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0081-hdmirx-format-metadata.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index b400b06..a8c159c 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -148,6 +148,9 @@ struct snps_hdmirx_dev {
+ 	struct v4l2_ctrl *detect_tx_5v_ctrl;
+ 	struct v4l2_ctrl *rgb_range;
+ 	struct v4l2_ctrl *content_type;
++	struct work_struct range_work;
++	u8 avi_vic;
++	u8 avi_range;
+ 	struct v4l2_dv_timings timings;
+ 	struct gpio_desc *detect_5v_gpio;
+ 	struct delayed_work delayed_work_hotplug;
+@@ -1517,6 +1520,7 @@ static void hdmirx_get_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev)
+ 	err = hdmi_infoframe_unpack(&frame, aviif, sizeof(aviif));
+ 	if (err) {
+ 		v4l2_err(v4l2_dev, "failed to unpack AVI infoframe\n");
++		hdmirx_dev->avi_vic = 0xff;
+ 		hdmirx_set_colorimetry(hdmirx_dev, hdmirx_dvi_colorimetry());
+ 		return;
+ 	}
+@@ -1536,6 +1540,9 @@ static void hdmirx_get_avi_infoframe(struct snps_hdmirx_dev *hdmirx_dev)
+ 	 * would pick the quantization field the source did not fill in.
+ 	 */
+ 	is_rgb = frame.avi.colorspace == HDMI_COLORSPACE_RGB;
++	hdmirx_dev->avi_vic = frame.avi.video_code;
++	WRITE_ONCE(hdmirx_dev->avi_range, is_rgb ? frame.avi.quantization_range :
++		   frame.avi.ycc_quantization_range);
+ 
+ 	/* S_DV_TIMINGS still describes the previous source at first lock. */
+ 	height = hdmirx_frame_height(hdmirx_readl(hdmirx_dev, DMA_STATUS2),
+@@ -1721,7 +1728,11 @@ static void hdmirx_set_fmt(struct hdmirx_stream *stream,
+ 			break;
+ 		}
+ 
+-		bpl = ALIGN(width * bpp, hw_align);
++		/* Contiguous NV24 has the same padding in pixels on both planes. */
++		if (i && finfo->format == V4L2_PIX_FMT_NV24)
++			bpl = 2 * pixm->plane_fmt[0].bytesperline;
++		else
++			bpl = ALIGN(width * bpp, hw_align);
+ 		size = bpl * height;
+ 		imagesize += size;
+ 
+@@ -2807,6 +2818,65 @@ static void hdmirx_dma_qualify(struct snps_hdmirx_dev *rx, u32 status)
+ 	}
+ }
+ 
++/* The AVI receipt interrupt is one-shot. Sample Q/YQ at idle, not on each line. */
++static void hdmirx_check_range(struct snps_hdmirx_dev *rx)
++{
++	u32 pb3, pb7;
++	u8 range;
++
++	scoped_guard(raw_spinlock_irqsave, &rx->rst_lock) {
++		if (rx->clocks_off || !rx->link_ready || !rx->have_avi)
++			return;
++		readl(rx->regs + PKTDEC_AVIIF_PH2_1);
++		pb3 = readl(rx->regs + PKTDEC_AVIIF_PB3_0);
++		pb7 = readl(rx->regs + PKTDEC_AVIIF_PB7_4);
++	}
++	/* PB1 Y selects PB3 Q for RGB or PB5 YQ for YCbCr. */
++	range = (pb3 & GENMASK(14, 13)) ? FIELD_GET(GENMASK(15, 14), pb7) :
++		FIELD_GET(GENMASK(27, 26), pb3);
++	if (range != READ_ONCE(rx->avi_range))
++		queue_work(system_dfl_wq, &rx->range_work);
++}
++
++static void hdmirx_range_work(struct work_struct *work)
++{
++	struct snps_hdmirx_dev *rx = container_of(work, struct snps_hdmirx_dev, range_work);
++	union hdmi_infoframe frame;
++	u8 aviif[3 + 7 * 4], range;
++	bool rgb;
++
++	/* Re-sample the current stream; never publish a queued packet from an old link. */
++	guard(mutex)(&rx->work_lock);
++	guard(mutex)(&rx->stream_lock);
++	scoped_guard(raw_spinlock_irqsave, &rx->rst_lock) {
++		if (rx->clocks_off || !rx->link_ready || !rx->have_avi ||
++		    !(readl(rx->regs + DMA_CONFIG6) & HDMIRX_DMA_EN) ||
++		    !(readl(rx->regs + DEFRAMER_STATUS) & OPMODE_STS_MASK) ||
++		    !hdmirx_dma_layout_matches(rx))
++			return;
++		hdmirx_read_avi_locked(rx, aviif);
++		if (hdmi_infoframe_unpack(&frame, aviif, sizeof(aviif)) ||
++		    aviif[7] != rx->avi_vic || frame.avi.pixel_repeat ||
++		    (u32)frame.avi.colorspace != rx->pix_fmt)
++			return;
++	}
++
++	rgb = frame.avi.colorspace == HDMI_COLORSPACE_RGB;
++	range = rgb ? frame.avi.quantization_range : frame.avi.ycc_quantization_range;
++	if (range == rx->avi_range || range > (rgb ? HDMI_QUANTIZATION_RANGE_FULL :
++					      HDMI_YCC_QUANTIZATION_RANGE_FULL))
++		return;
++
++	if (rgb)
++		v4l2_ctrl_s_ctrl(rx->rgb_range, range);
++	hdmirx_set_colorimetry(rx, hdmirx_avi_colorimetry(frame.avi.colorimetry,
++							  frame.avi.extended_colorimetry,
++							  frame.avi.quantization_range,
++							  frame.avi.ycc_quantization_range,
++							  rgb, rx->timings.bt.height));
++	WRITE_ONCE(rx->avi_range, range);
++}
++
+ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
+ {
+ 	struct snps_hdmirx_dev *hdmirx_dev = dev_id;
+@@ -2836,8 +2906,10 @@ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
+ 			 HDMIRX_AXI_ERROR_INT_EN))
+ 		stream->frame_error = true;
+ 	hdmirx_dma_qualify(hdmirx_dev, dma_stat1);
+-	if (dma_stat1 & HDMIRX_DMA_IDLE_INT)
++	if (dma_stat1 & HDMIRX_DMA_IDLE_INT) {
+ 		dma_idle_int_handler(hdmirx_dev, &handled);
++		hdmirx_check_range(hdmirx_dev);
++	}
+ 
+ 	if (dma_stat1 & LINE_FLAG_INT_EN)
+ 		line_flag_int_handler(hdmirx_dev, &handled);
+@@ -3377,6 +3449,7 @@ static void hdmirx_disable_irq(struct device *dev)
+ 	disable_delayed_work_sync(&hdmirx_dev->delayed_work_res_change);
+ 
+ 	disable_irq(hdmirx_dev->dma_irq);
++	cancel_work_sync(&hdmirx_dev->range_work);
+ 	disable_irq(hdmirx_dev->hdmi_irq);
+ }
+ 
+@@ -4080,6 +4153,7 @@ static int hdmirx_probe(struct platform_device *pdev)
+ 	INIT_DELAYED_WORK(&hdmirx_dev->delayed_work_res_change,
+ 			  hdmirx_delayed_work_res_change);
+ 	INIT_DELAYED_WORK(&hdmirx_dev->audio_work, hdmirx_audio_work);
++	INIT_WORK(&hdmirx_dev->range_work, hdmirx_range_work);
+ 
+ 	/* Use the same transition on first enable and resume. */
+ 	disable_delayed_work(&hdmirx_dev->delayed_work_hotplug);

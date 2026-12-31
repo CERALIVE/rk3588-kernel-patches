@@ -1,0 +1,366 @@
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 62cc665..558b658 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -200,6 +200,8 @@ struct snps_hdmirx_dev {
+ 	 */
+ 	bool tmds_clk_ratio_forced;
+ 	bool plugged;
++	u8 link_retries;
++	bool axi_fault;
+ 	int num_clks;
+ 	u32 edid_blocks_written;
+ 	u32 cur_fmt_fourcc;
+@@ -214,8 +216,7 @@ struct snps_hdmirx_dev {
+ 	 * rt_mutex under PREEMPT_RT -- and hardirq context (LD_WAIT_SPIN)
+ 	 * may not wait on one, which is what CONFIG_PROVE_RAW_LOCK_NESTING
+ 	 * reports. Raw is honest here rather than merely convenient: this
+-	 * is a leaf that wraps readl()/writel() and one
+-	 * reset_control_reset(), and none of those sleep.
++	 * is a leaf that wraps readl()/writel() and link invalidation.
+ 	 */
+ 	raw_spinlock_t rst_lock; /* to lock register access */
+ 	u32 link_generation;
+@@ -268,7 +269,28 @@ static void hdmirx_reset_dma(struct snps_hdmirx_dev *hdmirx_dev)
+ 	hdmirx_dev->have_avi = false;
+ 	hdmirx_dev->dma_vic = 0;
+ 	hdmirx_dev->stable_frames = 0;
+-	reset_control_reset(hdmirx_dev->resets[0].rstc);
++}
++
++/*
++ * Invalidate immediately in hardirq, but pulse AXI only from link work
++ * or teardown, with mode interrupts masked. RK3588 has no reset op.
++ */
++static int hdmirx_pulse_axi(struct snps_hdmirx_dev *rx)
++{
++	struct reset_control *axi = rx->resets[HDMIRX_RST_A].rstc;
++	int ret;
++
++	guard(mutex)(&rx->stream_lock);
++	ret = reset_control_assert(axi);
++	if (!ret) {
++		usleep_range(150, 160);
++		ret = reset_control_deassert(axi);
++		usleep_range(150, 160);
++	}
++	if (ret)
++		dev_err(rx->dev, "AXI reset failed: %d\n", ret);
++	rx->axi_fault = ret != 0;
++	return ret;
+ }
+ 
+ static void hdmirx_update_bits(struct snps_hdmirx_dev *hdmirx_dev, int reg,
+@@ -767,6 +789,7 @@ static void hdmirx_plugout(struct snps_hdmirx_dev *hdmirx_dev)
+ 			   FIFO_UNDERFLOW_INT_EN |
+ 			   HDMIRX_AXI_ERROR_INT_EN, 0);
+ 	hdmirx_reset_dma(hdmirx_dev);
++	hdmirx_pulse_axi(hdmirx_dev);
+ 	hdmirx_update_bits(hdmirx_dev, PHY_CONFIG, HDMI_DISABLE | PHY_RESET |
+ 			   PHY_PDDQ, HDMI_DISABLE);
+ 	hdmirx_writel(hdmirx_dev, PHYCREG_CONFIG0, 0x0);
+@@ -847,8 +870,8 @@ static int hdmirx_set_edid(struct file *file, void *fh, struct v4l2_edid *edid)
+ 	disable_irq(hdmirx_dev->hdmi_irq);
+ 	disable_irq(hdmirx_dev->dma_irq);
+ 
+-	if (tx_5v_power_present(hdmirx_dev))
+-		hdmirx_plugout(hdmirx_dev);
++	hdmirx_plugout(hdmirx_dev);
++	hdmirx_dev->link_retries = 0;
+ 
+ 	hdmirx_hpd_ctrl(hdmirx_dev, false);
+ 
+@@ -952,10 +975,14 @@ static int wait_reg_bit_status(struct snps_hdmirx_dev *hdmirx_dev, u32 reg,
+ 	u32 i, val;
+ 
+ 	for (i = 0; i < ms; i++) {
+-		if (is_grf)
+-			regmap_read(hdmirx_dev->grf, reg, &val);
+-		else
++		if (is_grf) {
++			int ret = regmap_read(hdmirx_dev->grf, reg, &val);
++
++			if (ret)
++				return ret;
++		} else {
+ 			val = hdmirx_readl(hdmirx_dev, reg);
++		}
+ 
+ 		if ((val & bit_mask) == expect_val) {
+ 			v4l2_dbg(2, debug, v4l2_dev,
+@@ -966,7 +993,7 @@ static int wait_reg_bit_status(struct snps_hdmirx_dev *hdmirx_dev, u32 reg,
+ 	}
+ 
+ 	if (i == ms)
+-		return -1;
++		return -ETIMEDOUT;
+ 
+ 	return 0;
+ }
+@@ -1070,9 +1097,35 @@ static void hdmirx_tmds_clk_ratio_config(struct snps_hdmirx_dev *hdmirx_dev)
+ 	}
+ }
+ 
+-static void hdmirx_phy_config(struct snps_hdmirx_dev *hdmirx_dev)
++static int hdmirx_phy_config(struct snps_hdmirx_dev *hdmirx_dev)
+ {
++	static const struct {
++		u32 reg, val;
++	} settings[] = {
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 2 },
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 3 },
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 2 },
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 2 },
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 3 },
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 2 },
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 0 },
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 1 },
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 0 },
++		{ SUP_DIG_ANA_CREGS_SUP_ANA_NC, 0 },
++		{ HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_3_REG,
++		  CDR_SETTING_BOUNDARY_3_DEFAULT },
++		{ HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_4_REG,
++		  CDR_SETTING_BOUNDARY_4_DEFAULT },
++		{ HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_5_REG,
++		  CDR_SETTING_BOUNDARY_5_DEFAULT },
++		{ HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_6_REG,
++		  CDR_SETTING_BOUNDARY_6_DEFAULT },
++		{ HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_7_REG,
++		  CDR_SETTING_BOUNDARY_7_DEFAULT },
++	};
+ 	struct device *dev = hdmirx_dev->dev;
++	unsigned int i;
++	int ret;
+ 
+ 	hdmirx_clear_interrupt(hdmirx_dev, SCDC_INT_CLEAR, 0xffffffff);
+ 	hdmirx_update_bits(hdmirx_dev, SCDC_INT_MASK_N, SCDCTMDSCCFG_CHG,
+@@ -1089,51 +1142,43 @@ static void hdmirx_phy_config(struct snps_hdmirx_dev *hdmirx_dev)
+ 	/* select cr para interface */
+ 	hdmirx_writel(hdmirx_dev, PHYCREG_CONFIG0, 0x3);
+ 
+-	if (wait_reg_bit_status(hdmirx_dev, SYS_GRF_SOC_STATUS1,
+-				HDMIRXPHY_SRAM_INIT_DONE,
+-				HDMIRXPHY_SRAM_INIT_DONE, true, 10))
++	ret = wait_reg_bit_status(hdmirx_dev, SYS_GRF_SOC_STATUS1,
++				  HDMIRXPHY_SRAM_INIT_DONE,
++				  HDMIRXPHY_SRAM_INIT_DONE, true, 10);
++	if (ret) {
+ 		dev_err(dev, "%s: phy SRAM init failed\n", __func__);
++		return ret;
++	}
++
++	ret = regmap_write(hdmirx_dev->grf, SYS_GRF_SOC_CON1,
++			   (HDMIRXPHY_SRAM_EXT_LD_DONE << 16) |
++			   HDMIRXPHY_SRAM_EXT_LD_DONE);
++	if (ret)
++		return ret;
+ 
+-	regmap_write(hdmirx_dev->grf, SYS_GRF_SOC_CON1,
+-		     (HDMIRXPHY_SRAM_EXT_LD_DONE << 16) |
+-		     HDMIRXPHY_SRAM_EXT_LD_DONE);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 2);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 3);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 2);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 2);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 3);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 2);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 0);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 1);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 0);
+-	hdmirx_phy_register_write(hdmirx_dev, SUP_DIG_ANA_CREGS_SUP_ANA_NC, 0);
+-
+-	hdmirx_phy_register_write(hdmirx_dev,
+-				  HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_3_REG,
+-				  CDR_SETTING_BOUNDARY_3_DEFAULT);
+-	hdmirx_phy_register_write(hdmirx_dev,
+-				  HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_4_REG,
+-				  CDR_SETTING_BOUNDARY_4_DEFAULT);
+-	hdmirx_phy_register_write(hdmirx_dev,
+-				  HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_5_REG,
+-				  CDR_SETTING_BOUNDARY_5_DEFAULT);
+-	hdmirx_phy_register_write(hdmirx_dev,
+-				  HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_6_REG,
+-				  CDR_SETTING_BOUNDARY_6_DEFAULT);
+-	hdmirx_phy_register_write(hdmirx_dev,
+-				  HDMIPCS_DIG_CTRL_PATH_MAIN_FSM_RATE_CALC_HDMI14_CDR_SETTING_7_REG,
+-				  CDR_SETTING_BOUNDARY_7_DEFAULT);
++	for (i = 0; i < ARRAY_SIZE(settings); i++) {
++		ret = hdmirx_phy_register_write(hdmirx_dev, settings[i].reg, settings[i].val);
++		if (ret)
++			return ret;
++	}
+ 
+ 	hdmirx_update_bits(hdmirx_dev, PHY_CONFIG, PHY_PDDQ, 0);
+-	if (wait_reg_bit_status(hdmirx_dev, PHY_STATUS, PDDQ_ACK, 0, false, 10))
++	ret = wait_reg_bit_status(hdmirx_dev, PHY_STATUS, PDDQ_ACK, 0, false, 10);
++	if (ret) {
+ 		dev_err(dev, "%s: wait pddq ack failed\n", __func__);
++		return ret;
++	}
+ 
+ 	hdmirx_update_bits(hdmirx_dev, PHY_CONFIG, HDMI_DISABLE, 0);
+-	if (wait_reg_bit_status(hdmirx_dev, PHY_STATUS, HDMI_DISABLE_ACK, 0,
+-				false, 50))
++	ret = wait_reg_bit_status(hdmirx_dev, PHY_STATUS, HDMI_DISABLE_ACK, 0,
++				  false, 50);
++	if (ret) {
+ 		dev_err(dev, "%s: wait hdmi disable ack failed\n", __func__);
++		return ret;
++	}
+ 
+ 	hdmirx_tmds_clk_ratio_config(hdmirx_dev);
++	return 0;
+ }
+ 
+ static void hdmirx_controller_init(struct snps_hdmirx_dev *hdmirx_dev)
+@@ -2774,8 +2819,11 @@ retry:
+ 		if (j > WAIT_LOCK_STABLE_TIME)
+ 			break;
+ 
+-		if (i % NO_LOCK_CFG_RETRY_TIME == 0)
+-			hdmirx_phy_config(hdmirx_dev);
++		if (i % NO_LOCK_CFG_RETRY_TIME == 0) {
++			j = 0;
++			if (hdmirx_phy_config(hdmirx_dev))
++				return -EIO;
++		}
+ 
+ 		if (!tx_5v_power_present(hdmirx_dev)) {
+ 			v4l2_dbg(1, debug, v4l2_dev,
+@@ -2834,7 +2882,8 @@ retry:
+ 				 __func__);
+ 			ratio_retry_done = true;
+ 			hdmirx_dev->tmds_clk_ratio_forced = true;
+-			hdmirx_phy_config(hdmirx_dev);
++			if (hdmirx_phy_config(hdmirx_dev))
++				return -EIO;
+ 			j = 0;
+ 			goto retry;
+ 		}
+@@ -2864,4 +2913,6 @@ retry:
+ 	}
+ 
+ 	hdmirx_reset_dma(hdmirx_dev);
++	if (hdmirx_pulse_axi(hdmirx_dev))
++		return -EIO;
+ 	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock) {
+@@ -2873,10 +2924,24 @@ retry:
+ 	return 0;
+ }
+ 
++static void hdmirx_retry_link(struct snps_hdmirx_dev *rx)
++{
++	/* Bound the entire hotplug -> mode work cycle, not just one batch. */
++	if (rx->link_retries >= 2 || !tx_5v_power_present(rx))
++		return;
++	rx->link_retries++;
++	queue_delayed_work(system_dfl_wq, &rx->delayed_work_hotplug,
++			   msecs_to_jiffies(200));
++}
++
+ static void hdmirx_plugin(struct snps_hdmirx_dev *hdmirx_dev)
+ {
+-	if (hdmirx_dev->plugged)
++	if (hdmirx_dev->plugged || !hdmirx_dev->edid_blocks_written)
++		return;
++	if (hdmirx_dev->axi_fault && hdmirx_pulse_axi(hdmirx_dev)) {
++		hdmirx_retry_link(hdmirx_dev);
+ 		return;
++	}
+ 
+ 	hdmirx_submodule_init(hdmirx_dev);
+ 	hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED,
+@@ -2885,11 +2950,21 @@ static void hdmirx_plugin(struct snps_hdmirx_dev *hdmirx_dev)
+ 	hdmirx_clear_interrupt(hdmirx_dev, PKT_2_INT_CLEAR,
+ 			       PKTDEC_ACR_RCV_CLEAR | PKTDEC_AUDIF_RCV_CLEAR);
+ 	hdmirx_hpd_ctrl(hdmirx_dev, true);
+-	hdmirx_phy_config(hdmirx_dev);
++	if (hdmirx_phy_config(hdmirx_dev)) {
++		hdmirx_interrupts_setup(hdmirx_dev, false);
++		hdmirx_hpd_ctrl(hdmirx_dev, false);
++		hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED, 0);
++		hdmirx_retry_link(hdmirx_dev);
++		return;
++	}
+ 	hdmirx_interrupts_setup(hdmirx_dev, true);
+ 
+ 	hdmirx_dev->plugged = true;
+ 	hdmirx_audio_link(hdmirx_dev, true);
++	/* The lock edge may already have passed during recovery. */
++	if (hdmirx_dev->link_retries)
++		queue_delayed_work(system_dfl_wq, &hdmirx_dev->delayed_work_res_change,
++				   msecs_to_jiffies(50));
+ }
+ 
+ static void hdmirx_delayed_work_hotplug(struct work_struct *work)
+@@ -2910,6 +2985,8 @@ static void hdmirx_delayed_work_hotplug(struct work_struct *work)
+ 
+ 	if (plugin)
+ 		hdmirx_plugin(hdmirx_dev);
++	else
++		hdmirx_dev->link_retries = 0;
+ 
+ 	mutex_unlock(&hdmirx_dev->work_lock);
+ }
+@@ -2926,24 +3003,27 @@ static void hdmirx_delayed_work_res_change(struct work_struct *work)
+ 	plugin = tx_5v_power_present(hdmirx_dev);
+ 	v4l2_dbg(1, debug, &hdmirx_dev->v4l2_dev, "%s: plugin:%d\n",
+ 		 __func__, plugin);
+-	if (plugin) {
++	if (plugin && hdmirx_dev->plugged && hdmirx_dev->edid_blocks_written) {
+ 		hdmirx_interrupts_setup(hdmirx_dev, false);
++		if (hdmirx_pulse_axi(hdmirx_dev))
++			goto failed;
+ 		hdmirx_submodule_init(hdmirx_dev);
+ 		hdmirx_update_bits(hdmirx_dev, SCDC_CONFIG, POWERPROVIDED,
+ 				   POWERPROVIDED);
+-		hdmirx_phy_config(hdmirx_dev);
++		if (hdmirx_phy_config(hdmirx_dev) || hdmirx_wait_signal_lock(hdmirx_dev))
++			goto failed;
+ 
+-		if (hdmirx_wait_signal_lock(hdmirx_dev)) {
+-			hdmirx_plugout(hdmirx_dev);
+-			queue_delayed_work(system_dfl_wq,
+-					   &hdmirx_dev->delayed_work_hotplug,
+-					   msecs_to_jiffies(200));
+-		} else {
+-			hdmirx_dma_config(hdmirx_dev);
+-			hdmirx_interrupts_setup(hdmirx_dev, true);
+-		}
++		hdmirx_dma_config(hdmirx_dev);
++		hdmirx_dev->link_retries = 0;
++		hdmirx_interrupts_setup(hdmirx_dev, true);
+ 	}
+ 	mutex_unlock(&hdmirx_dev->work_lock);
++	return;
++
++failed:
++	hdmirx_plugout(hdmirx_dev);
++	hdmirx_retry_link(hdmirx_dev);
++	mutex_unlock(&hdmirx_dev->work_lock);
+ }
+ 
+ static irqreturn_t hdmirx_5v_det_irq_handler(int irq, void *dev_id)
+@@ -3199,10 +3279,18 @@ static int hdmirx_enable(struct device *dev)
+ 		return ret;
+ 	}
+ 
+-	reset_control_bulk_assert(HDMIRX_NUM_RST, hdmirx_dev->resets);
+-	usleep_range(150, 160);
+-	reset_control_bulk_deassert(HDMIRX_NUM_RST, hdmirx_dev->resets);
+-	usleep_range(150, 160);
++	ret = reset_control_bulk_assert(HDMIRX_NUM_RST, hdmirx_dev->resets);
++	if (!ret) {
++		usleep_range(150, 160);
++		ret = reset_control_bulk_deassert(HDMIRX_NUM_RST, hdmirx_dev->resets);
++		usleep_range(150, 160);
++	}
++	if (ret) {
++		clk_bulk_disable_unprepare(hdmirx_dev->num_clks, hdmirx_dev->clks);
++		return ret;
++	}
++	hdmirx_dev->link_retries = 0;
++	hdmirx_dev->axi_fault = false;
+ 
+ 	scoped_guard(raw_spinlock_irqsave, &hdmirx_dev->rst_lock)
+ 		WRITE_ONCE(hdmirx_dev->clocks_off, false);

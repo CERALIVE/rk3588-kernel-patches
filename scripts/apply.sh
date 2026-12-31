@@ -182,7 +182,7 @@ for path in \
 	fi
 done
 
-if grep -q 'obj-$(CONFIG_ROCKCHIP_MPP_SERVICE) += rk_vcodec.o' \
+if grep -q "obj-\$(CONFIG_ROCKCHIP_MPP_SERVICE) += rk_vcodec.o" \
 	drivers/video/rockchip/mpp/Makefile; then
 	echo "  ok      CONFIG_ROCKCHIP_MPP_SERVICE builds rk_vcodec.ko"
 else
@@ -190,7 +190,7 @@ else
 	fail=1
 fi
 
-if grep -q 'obj-$(CONFIG_ROCKCHIP_MULTI_RGA).*+= rga_multicore.o' \
+if grep -q "obj-\$(CONFIG_ROCKCHIP_MULTI_RGA).*+= rga_multicore.o" \
 	drivers/video/rockchip/rga3/Makefile; then
 	echo "  ok      CONFIG_ROCKCHIP_MULTI_RGA builds rga_multicore.ko"
 else
@@ -314,6 +314,15 @@ for board in rk3588-rock-5b.dtsi rk3588-orangepi-5-plus.dts; do
 done
 
 python3 "${ROOT}/tests/test_hdmirx_audio_v4.py" --tree "."
+bash "${ROOT}/tests/hdmirx-shutdown.sh" .
+sh "${ROOT}/tests/test-link-recovery.sh" drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+bash "${ROOT}/tests/hdmirx-dma.sh" .
+sh "${ROOT}/tests/hdmirx-ced.sh" .
+bash "${ROOT}/tests/hdmirx-start.sh" .
+bash "${ROOT}/tests/hdmirx-lifetime.sh" .
+bash "${ROOT}/tests/i2s-clock-return.sh" .
+# Keep the retired trigger experiment reproducible, off the active driver.
+bash "${ROOT}/tests/i2s-archived-start.sh" . "${KERNEL_TAG}"
 bash "${ROOT}/tests/typec-idle-pm.sh" drivers/usb/dwc3/core.c
 bash "${ROOT}/tests/fusb302-rx.sh" drivers/usb/typec/tcpm "${KERNEL_TAG}"
 

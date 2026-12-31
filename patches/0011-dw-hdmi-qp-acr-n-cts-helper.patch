@@ -1,7 +1,7 @@
 From lore-posting Mon Sep 17 00:00:00 2001
 From: Simon Wright <simon@symple.nz>
 Date: Thu, 21 May 2026 19:36:47 +1200
-Subject: [PATCH 11/58] drm/bridge: dw-hdmi-qp: use drm_hdmi_acr_get_n_cts() for audio N/CTS
+Subject: [PATCH 11/88] drm/bridge: dw-hdmi-qp: use drm_hdmi_acr_get_n_cts() for audio N/CTS
 
 Backport of unmerged v3 posting.
 
@@ -14,14 +14,8 @@ series records it that way rather than inventing a 0/N identity for it.
 dw-hdmi-qp carried its own pre-computed N/CTS table, which disagrees
 with the shared helper for several TMDS rates and silently produces the
 wrong audio clock regeneration. The posting deletes the private table
-and calls drm_hdmi_acr_get_n_cts(), which v7.1.7 already exports from
-drivers/gpu/drm/display/drm_hdmi_helper.c -- so the symbol it needs is
-in the base and there are zero prerequisites.
-
-Screened against v7.1.7: applies with no fuzz base-only AND stacked.
-The only mainline commit on this file since the posting is fb145be7964d
-(Use the common TMDS char rate constant), which does not touch the N/CTS
-path and does not supersede this.
+and calls drm_hdmi_acr_get_n_cts() from drm_hdmi_helper.c.
+The TMDS rate constant change (fb145be7964d) does not touch N/CTS.
 
 Posted to lore on Thu, 21 May 2026 19:36:47 +1200 as v3:
 https://lore.kernel.org/r/86fcf349-0a7a-4618-9001-612371b0f71b@symple.nz

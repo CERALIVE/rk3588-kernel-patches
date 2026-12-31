@@ -1,0 +1,67 @@
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 46d0165..3a78c11 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -125,6 +125,7 @@ struct hdmirx_stream {
+ 	u32 sequence;
+ 	u32 line_flag_int_cnt;
+ 	u32 irq_stat;
++	bool frame_error;
+ };
+ 
+ /*
+@@ -2106,7 +2107,8 @@ static int hdmirx_start_streaming(struct vb2_queue *queue, unsigned int count)
+ 	int line_flag;
+ 
+ 	mutex_lock(&hdmirx_dev->stream_lock);
+-	stream->sequence = 0;
++	WRITE_ONCE(stream->sequence, 0);
++	stream->frame_error = false;
+ 	stream->line_flag_int_cnt = 0;
+ 	stream->curr_buf = NULL;
+ 	stream->next_buf = NULL;
+@@ -2498,7 +2500,9 @@ static void hdmirx_vb_done(struct hdmirx_stream *stream,
+ 	}
+ 
+ 	vb_done->vb2_buf.timestamp = ktime_get_ns();
+-	vb2_buffer_done(&vb_done->vb2_buf, VB2_BUF_STATE_DONE);
++	vb2_buffer_done(&vb_done->vb2_buf, stream->frame_error ?
++			VB2_BUF_STATE_ERROR : VB2_BUF_STATE_DONE);
++	stream->frame_error = false;
+ }
+ 
+ static void dma_idle_int_handler(struct snps_hdmirx_dev *hdmirx_dev,
+@@ -2546,7 +2550,7 @@ static void dma_idle_int_handler(struct snps_hdmirx_dev *hdmirx_dev,
+ 				 "%s: next_buf NULL, skip vb_done\n", __func__);
+ 		}
+ 
+-		stream->sequence++;
++		WRITE_ONCE(stream->sequence, stream->sequence + 1);
+ 		if (stream->sequence == 30)
+ 			v4l2_dbg(1, debug, v4l2_dev, "rcv frames\n");
+ 	}
+@@ -2631,7 +2635,10 @@ static void hdmirx_dma_qualify(struct snps_hdmirx_dev *rx, u32 status)
+ 	if (!(status & HDMIRX_DMA_IDLE_INT))
+ 		return;
+ 
+-	if (!(readl(rx->regs + DMA_CONFIG6) & HDMIRX_DMA_EN) ||
++	if (!rx->stream.curr_buf || !rx->stream.next_buf ||
++	    abs_diff(rx->timings.bt.pixelclock,
++		     4000ULL * readl(rx->regs + CMU_TMDSQPCLK_FREQ)) > 4000 ||
++	    !(readl(rx->regs + DMA_CONFIG6) & HDMIRX_DMA_EN) ||
+ 	    !(readl(rx->regs + DMA_CONFIG1) & ABANDON_EN) ||
+ 	    (readl(rx->regs + DMA_CONFIG9) & VIC_VAL_MASK) != rx->dma_vic ||
+ 	    !hdmirx_dma_mode_valid(rx, &rx->timings.bt, rx->dma_vic, rx->dma_htotal)) {
+@@ -2679,6 +2686,12 @@ static irqreturn_t hdmirx_dma_irq_handler(int irq, void *dev_id)
+ 		return IRQ_HANDLED;
+ 	}
+ 
++	/* An error can precede the idle IRQ for the same buffer. */
++	if (stream->line_flag_int_cnt > FILTER_FRAME_CNT &&
++	    (dma_stat1 & (HDMIRX_LOCK_DISABLE_INT | LAST_FRAME_AXI_UNFINISH_INT_EN |
++			  FIFO_OVERFLOW_INT_EN | FIFO_UNDERFLOW_INT_EN |
++			  HDMIRX_AXI_ERROR_INT_EN)))
++		stream->frame_error = true;
+ 	hdmirx_dma_qualify(hdmirx_dev, dma_stat1);
+ 	if (dma_stat1 & HDMIRX_DMA_IDLE_INT)
+ 		dma_idle_int_handler(hdmirx_dev, &handled);

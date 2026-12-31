@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andres Cera <andres.cera@hotmail.com>
+Date: Mon, 28 Dec 2026 10:00:00 +0000
+Subject: [PATCH 63/88] media: synopsys: hdmirx: retry audio setup after reconnect
+
+If the clock rejects setup when a cable returns, an open capture
+can stay silent until it is reopened. Retry full setup once per
+second before touching the FIFO. Clear the pending retry only
+after success or after draining the worker.
+
+First-party: authored by CeraLive against v7.2, with no upstream
+counterpart in rockchip-rk3588-mainline-patches. The source of record
+is ceralive/0063-hdmirx-audio-replug-retry.patch
+and patches/ is generated from it by scripts/build-series.py.
+scripts/verify-payload-parity.py holds it to the same
+added/removed-line parity the upstream lane gets.
+
+NOT upstream-bound: this targets the CeraLive kernel only and
+is not a submission to linux-media, linux-rockchip or the fork
+parent. No Signed-off-by is added, because a DCO assertion belongs
+to whoever actually submits it.
+
+---
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -163,6 +163,7 @@ struct snps_hdmirx_dev {
+ 	bool audio_link_ready;
+ 	bool audio_suspended;
+ 	bool audio_removing;
++	bool audio_setup_pending;
+ 	/* Control paths serialize here; the worker never takes this lock. */
+ 	struct mutex audio_lock;
+ 	struct mutex phy_rw_lock; /* to protect phy r/w configuration */
+@@ -3175,4 +3176,5 @@ static void hdmirx_audio_stop(struct snps_hdmirx_dev *hdmirx_dev)
+ 	lockdep_assert_held(&hdmirx_dev->audio_lock);
+ 	WRITE_ONCE(hdmirx_dev->audio_running, false);
+ 	cancel_delayed_work_sync(&hdmirx_dev->audio_work);
++	hdmirx_dev->audio_setup_pending = false;
+ }
+@@ -3518,10 +3520,13 @@ static void hdmirx_audio_link(struct snps_hdmirx_dev *hdmirx_dev, bool ready)
+ 		return;
+ 
+ 	hdmirx_update_bits(hdmirx_dev, GLOBAL_SWENABLE, AUDIO_ENABLE, 0);
+-	if (ready && hdmirx_dev->audio_streaming &&
+-	    !hdmirx_audio_setup(hdmirx_dev, hdmirx_dev->audio_fs)) {
+-		WRITE_ONCE(hdmirx_dev->audio_running, true);
+-		mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
+-				 msecs_to_jiffies(200));
+-	}
++	if (!ready || !hdmirx_dev->audio_streaming)
++		return;
++
++	/* Only the worker owns pending setup until the next synchronous drain. */
++	hdmirx_dev->audio_setup_pending =
++		hdmirx_audio_setup(hdmirx_dev, hdmirx_dev->audio_fs) != 0;
++	WRITE_ONCE(hdmirx_dev->audio_running, true);
++	mod_delayed_work(system_unbound_wq, &hdmirx_dev->audio_work,
++			 msecs_to_jiffies(hdmirx_dev->audio_setup_pending ? 1000 : 200));
+ }
+@@ -3538,5 +3543,13 @@ static void hdmirx_audio_work(struct work_struct *work)
+ 		return;
+ 
+ 	fs = hdmirx_audio_fs(hdmirx_dev);
++	if (hdmirx_dev->audio_setup_pending) {
++		/* Retry once per tick, before touching the disabled FIFO. */
++		if (hdmirx_audio_setup(hdmirx_dev, fs ?: hdmirx_dev->audio_fs))
++			delay = 1000;
++		else
++			hdmirx_dev->audio_setup_pending = false;
++		goto out;
++	}
+ 	channels = hdmirx_audio_channels(hdmirx_dev);
+ 	fifo = hdmirx_readl(hdmirx_dev, AUDIO_FIFO_STATUS2);

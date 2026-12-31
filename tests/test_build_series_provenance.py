@@ -94,6 +94,38 @@ def sample_merged_patch(**overrides) -> bs.Patch:
     return bs.Patch(**fields)
 
 
+class TestKernelHeaders(unittest.TestCase):
+    def test_only_target_kernel_in_generated_headers(self) -> None:
+        pins = pin()
+        tag = pins["KERNEL_TAG"]
+        rules = bs.load_rules(tag)
+        anchored = {rule.patch for rule in rules}
+        for member in bs.SERIES:
+            with self.subTest(patch=member.filename):
+                header = header_of(bs.build_patch(member, rules, pins))
+                anchors = [
+                    line for line in header.splitlines() if line.startswith("Re-anchored for ")
+                ]
+                self.assertEqual(
+                    anchors, [f"Re-anchored for {tag}:"] if member.filename in anchored else []
+                )
+                self.assertNotIn("upstream developed this against", header)
+                self.assertNotRegex(header, r"\bv?(?:6\.19-rc8|7\.1\.7|6\.1|6\.18)\b")
+                if member.origin == bs.ISLAND:
+                    source = bs.source_path(member).read_text(encoding="utf-8")
+                    for line in source.splitlines():
+                        if line.startswith("Origin:"):
+                            self.assertIn(line, header.splitlines())
+
+
+class TestReceiverHeaders(unittest.TestCase):
+    def test_driver_mail_does_not_claim_a_device_tree_only_change(self) -> None:
+        receiver = next(member for member in bs.SERIES if member.ordinal == 62)
+        header = header_of(bs.build_patch(receiver, [], pin()))
+        self.assertIn("NOT upstream-bound:", header)
+        self.assertNotIn("device tree only", header)
+
+
 class TestLoreHeadersClaimNoIdentity(unittest.TestCase):
     def test_rx_mail_preserves_post_signoff_and_cover_archive(self) -> None:
         members = [p for p in lore_members() if "fusb302-rx-" in p.filename]

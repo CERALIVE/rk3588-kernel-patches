@@ -1,7 +1,7 @@
 From lore-posting Mon Sep 17 00:00:00 2001
 From: Shawn Lin <shawn.lin@rock-chips.com>
 Date: Wed, 25 Mar 2026 15:23:03 +0800
-Subject: [PATCH 10/58] phy: rockchip: naneng-combphy: force RX-termination detect ready for the TX-detect erratum
+Subject: [PATCH 10/88] phy: rockchip: naneng-combphy: force RX-termination detect ready for the TX-detect erratum
 
 Backport of unmerged v1 posting.
 
@@ -13,16 +13,8 @@ come up simply does not. The posting sets FORCE_RTERM_DET_RDY in
 PHYREG26 for every SoC whose cfg opts in, RK3588 included -- and RK3588
 is where CeraLive's NVMe and USB3 capture links live.
 
-Screened against v7.1.7: applies with no fuzz base-only AND stacked on
-top of this series, touches one file no other member touches, and
-introduces no symbol the base lacks (rockchip_combphy_updatel and the
-RK3568_PHYREG* block are already there; PHYREG26 is defined by the
-patch itself). Zero prerequisites.
-
-The two mainline commits that landed on this file since the posting --
-0b31f297557f (Consolidate SSC configuration) and be2b5b17b705 (Always
-configure SSC spread direction) -- are both absent from v7.1.7 and
-neither touches the RTERM path, so no landed fix supersedes this.
+The patch defines PHYREG26 and uses rockchip_combphy_updatel.
+Neither SSC change (0b31f297557f or be2b5b17b705) touches RTERM.
 
 The open maintainer question is about the commit message, not the
 payload: a Fixes: tag and an erratum reference change what the log says,

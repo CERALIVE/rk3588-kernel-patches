@@ -8,6 +8,11 @@ colorimetry, and the HDMI-RX audio v4 backport plus its four first-party deltas
 (2026-09-05, PR #16 / `d95a630`) — and `0050`, the pmdomain idle-request unwind
 (2026-09-12). `0051` covers HDMI-RX no-signal logging (2026-09-12) and
 `0052` through `0058` cover Type-C detection, idle PM and PD RX (2026-12-16).
+`0059` through `0082` cover HDMI input timing, delivery and recovery (2026-12-28).
+`0083` was retired on 2026-12-30. It checked only new capture starts.
+`0084` handles HDMI audio return on retained capture (2026-12-30, local source comparison).
+`0085` backports the mainline I2S pending-clear fix (2026-12-30).
+`0086` and `0087` allow probing before the external clock starts (2026-12-30).
 **Previous full sweep:** 2026-08-08, at the `v7.1.7` base.
 **Collabora window check, 2026-09-06 (2026-08-29 → 2026-09-06):** the
 `notes-for-rockchip-3588` GitLab commit API listed ten commits in the window and
@@ -177,7 +182,7 @@ a verified row from a skipped one.
 
 ## Current series members
 
-The active series now has 39 members across 58 slots. Ten standalone-rkvenc
+The active series now has 67 members across 87 slots. Ten standalone-rkvenc
 members moved byte-unchanged to `retired/` after `rk3588-media-island v2026.9.0`
 re-expressed their intent as maintained source and permanent tests. The nine
 island rows name the release components; their exact tag, commit and asset digest
@@ -214,7 +219,7 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0044` RK3588 shared HDMI-IN card | `backports/` | `sent-v4` | Posting merges and the base absorbs it | 2026-09-05 | Canonical v4 3/4; RK3588 HDMI-IN |
 | `0045` Orange Pi HDMI-IN enable | `backports/` | `sent-v4` | Posting merges and the base absorbs it | 2026-09-05 | Canonical v4 4/4 |
 | `0046` HDMI-RX audio clock errors and rates | `ceralive/` | `first-party-no-upstream` | Upstream checks every audio clock result and limits this LPCM path | 2026-09-05 | Reworks 0017's clock/rate intent |
-| `0047` HDMI-RX audio worker lifetime | `ceralive/` | `first-party-no-upstream` | Upstream drains before EDID/link/device teardown | 2026-09-05 | Serialized control; no ASoC callback from the worker |
+| `0047` HDMI-RX audio worker lifetime | `ceralive/` | `first-party-no-upstream` | Upstream drains before EDID/link/device teardown | 2026-12-28 | Serialized control; no ASoC callback from the worker |
 | `0048` HDMI-RX channel routing | `ceralive/` | `first-party-no-upstream` | Upstream preserves multichannel routing and invalid-rate backoff | 2026-09-05 | Reworks 0005's speaker override; preserves 0041's IRQ definition |
 | `0049` Rock HDMI-IN enable and codec dependency | `ceralive/` | `first-party-no-upstream` | Upstream covers Rock family and codec dependency | 2026-09-05 | Same shared card as Orange Pi |
 | `0050` pmdomain rockchip idle-request unwind | `ceralive/` | `first-party-no-upstream` | Mainline de-asserts the NIU idle request on the power-down error paths | 2026-09-12 | **Send upstream (linux-pm).** `rockchip_pd_power()` asserted the NIU idle request, then `goto out` on a power-down failure without unwinding it; the domain stays on, so the sole de-assert past the already-in-state fast path is unreachable for the boot and the block is left alive but unreachable. Adds `err_unidle:` — de-assert, then `rockchip_pmu_restore_qos()` only if that succeeded — and routes both power-down error paths to it, preserving the original `ret`. No `Fixes:` tag: the introducing commit predates v7.2 and the `drivers/soc/rockchip` → `drivers/pmdomain/rockchip` move and cannot be identified from a single-tag tree. **NOT the fix for the RGA2 SError** — tested as a candidate on a Rock 5B+ and lost 2 of 2 eligible runs; that crash was root-caused to the media island's `rga2_soft_reset()` AXI reset. Code-only; no board qualification claimed for the corrected error path |
@@ -226,6 +231,35 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0056` FUSB302 drain | `backports/` | `sent-v2` | Posting merges and the base absorbs it | 2026-12-16 | Drain on PD interrupts, 2/6 |
 | `0057` FUSB302 startup | `backports/` | `sent-v2` | Posting merges and the base absorbs it | 2026-12-16 | Read before enabling replies, 3/6 |
 | `0058` FUSB302 SOP and RX corrections | `ceralive/` | `first-party-no-upstream` | Reassess with 0054 to 0057 when the base handles retry, teardown and startup | 2026-12-16 | [Local changes and limits](REBASE-v7.2.md#fusb302-rx-on-v72-2026-12-16) |
+| `0059` HDMI live size confirmation | `ceralive/` | `first-party-no-upstream` | Retire when the base rejects transient size changes during capture | 2026-12-27 | [Query behavior and limits](REBASE-v7.2.md#hdmi-live-size-confirmation) |
+| `0060` HDMI link worker shutdown | `ceralive/` | `first-party-no-upstream` | Retire when the base drains both workers with completions available and prevents retries | 2026-12-28 | [Receiver lifetime](REBASE-v7.2.md#hdmi-receiver-lifetime-and-delivery) |
+| `0061` HDMI packet snapshots | `ceralive/` | `first-party-no-upstream` | Retire when the base serializes packet selection and reads | 2026-12-28 | [Packet locking](REBASE-v7.2.md#hdmi-receiver-lifetime-and-delivery) |
+| `0062` HDMI qualified DMA | `ceralive/` | `first-party-no-upstream` | Retire when the base prevents the periodic delivery gap without relaxing signal validation | 2026-12-28 | [Qualification limits](REBASE-v7.2.md#hdmi-receiver-lifetime-and-delivery) |
+| `0063` HDMI audio reconnect | `ceralive/` | `first-party-no-upstream` | Retire when the base retries failed setup on a ready link while capture remains open | 2026-12-28 | Retry full setup before FIFO tracking |
+| `0064` HDMI resume interrupts | `ceralive/` | `first-party-no-upstream` | Retire when the base restores interrupts and hotplug detection while propagating audio errors | 2026-12-28 | Controller enable failure remains fatal |
+| `0065` HDMI reconnect rate | `ceralive/` | `first-party-no-upstream` | Retire when a fresh supported rate takes precedence over the previous source on reconnect | 2026-12-28 | Preserve fallback if the new rate is unavailable |
+| `0066` HDMI clock baseline | `ceralive/` | `first-party-no-upstream` | Retire when the base requires a measured trend before steering after FIFO restart | 2026-12-28 | Do not compare the first nonzero level against zero |
+| `0067` HDMI unsupported transport | `ceralive/` | `first-party-no-upstream` | Retire when the base distinguishes 768 kHz input from missing clock data and recovers on a supported rate | 2026-12-28 | Keep video and polling active |
+| `0068` HDMI audio validity | `ceralive/` | `first-party-no-upstream` | Retire when the base gates retries on receipt and preserves unsupported waits | 2026-12-28 | Recheck cable and reset empty FIFO baseline |
+| `0069` HDMI power ordering | `ceralive/` | `first-party-no-upstream` | Retire when the base balances failed sleep and fences adapter and PHY transitions | 2026-12-28 | Clear completion before waking the writer |
+| `0070` HDMI frame integrity | `ceralive/` | `first-party-no-upstream` | Retire when faulted captures report errors and live qualification checks clock and buffers | 2026-12-28 | Keep buffer rotation |
+| `0071` HDMI timing progress | `ceralive/` | `first-party-no-upstream` | Retire when the base rejects frozen live samples and rechecks signal lock on retries | 2026-12-28 | Ignore zero totals |
+| `0072` HDMI powered access | `ceralive/` | `first-party-no-upstream` | Retire when the base fences register access and removal after failed resume | 2026-12-28 | Keep EDID closed until the controller is ready |
+| `0073` HDMI packet and write receipts | `ceralive/` | `first-party-no-upstream` | Retire when channel routing requires current metadata and PHY timeouts cannot affect later writes | 2026-12-28 | Require a PHY reset after timeout |
+| `0074` HDMI audio recovery | `ceralive/` | `first-party-no-upstream` | Retire when unsupported audio remains disabled across open and rediscovery and clock errors leave the FIFO recoverable | 2026-12-28 | Preserve fallback for missing clock data |
+| `0075` HDMI frame completion | `ceralive/` | `first-party-no-upstream` | Retire when the base preserves first-frame faults and drains DMA interrupts on timeout | 2026-12-28 | Validate live AVI metadata |
+| `0076` HDMI stream start | `ceralive/` | `first-party-no-upstream` | Retire when stream start checks link changes and enforces the hardware buffer layout | 2026-12-28 | Use measured height for the default matrix |
+| `0077` HDMI link recovery | `ceralive/` | `first-party-no-upstream` | Retire when reset and PHY errors prevent link publication and recovery is bounded | 2026-12-28 | Keep an empty EDID disabled |
+| `0078` HDMI device lifetime | `ceralive/` | `first-party-no-upstream` | Retire when video lifetime covers final close, failed probe unwinds and resume restores CEC | 2026-12-28 | Preserve open handles during removal |
+| `0079` HDMI lock acquisition | `ceralive/` | `first-party-no-upstream` | Retire when initial discovery handles existing lock and rechecks it after settling | 2026-12-28 | Treat timer failure as an acquisition failure |
+| `0080` HDMI shared registers | `ceralive/` | `first-party-no-upstream` | Retire when CEC and AVI updates preserve audio enable and packet receipts | 2026-12-28 | No change to reconnect invalidation |
+| `0081` HDMI format reporting | `ceralive/` | `first-party-no-upstream` | Retire when NV24 uses padded stride and range-only changes notify capture clients | 2026-12-28 | Check current metadata before notifying |
+| `0082` Late HDMI signal | `ceralive/` | `first-party-no-upstream` | Retire when timeout and lock loss both allow reacquisition without a new cable event | 2026-12-30 | Local v7.2 check. Renew retries on rearm and sample an already-high signal once |
+| `0084` HDMI retained capture | `ceralive/` | `first-party-no-upstream` | Retire when retained PCM regains frame alignment on clock return without user intervention | 2026-12-30 | Local v7.2 inspection only. Hardware pending |
+| `0085` I2S pending clear | `backports/` | `merged@7.4` | Retire when the base includes the consumer STOP and PREPARE change | 2026-12-30 | Tim Surber, `6a4f9e7cf13ecbcc45ece48c7a0ce164feb120eb`, [posting](https://lore.kernel.org/r/20261111215125.3560398-1-me@timsurber.de) |
+| `0086` Audio before link | `ceralive/` | `first-party-no-upstream` | Retire when the receiver accepts a disconnected probe and starts retained capture on lock | 2026-12-30 | Local v7.2 comparison. Retains 0047 shutdown guarantees |
+| `0087` Deferred RX | `ceralive/` | `first-party-no-upstream` | Retire when a receive-only consumer can prepare without a clock and safely start after clear | 2026-12-30 | Local v7.2 comparison against 0085 |
+| `0088` Locked channel errors | `ceralive/` | `first-party-no-upstream` | Retire when isolated CED errors mark the buffer without restarting a locked receiver | 2026-12-31 | Applied driver and local v7.2 comparison |
 <!-- current-series: end -->
 
 ## FUSB302 screening
@@ -295,7 +329,8 @@ missing upstream behavior exists. No new hardware result is claimed.
 | `clk_set_rate()` errors | **REWORK-AS-DELTA** | v4 ignores the return in setup, both worker rate changes, and ppm steering, then publishes fictional rates. `0046` makes setup/set-fs return the clock error, propagates it from hw_params/resume, and preserves recorded fs/clock on failure; ppm failures log and retain the real prior rate. Unit tests inject `-EIO` and assert no state publication. |
 | 768 kHz rejection | **REWORK-AS-DELTA** | v4's `hdmirx_supported_fs[]` includes `768000`; 0017 removes it. `0046` removes it from closest-rate recovery and rejects zero, non-exact and >192 kHz setup inputs before clock calls. The reason is this **LPCM path does not implement HBR**, not the old overbroad statement that HDMI can never carry 768 kHz transport. |
 | Delayed-work lifetime on remove | **REWORK-AS-DELTA** | v4 2/4 `hdmirx_remove()` only adds `platform_device_unregister(audio_pdev)`; no explicit audio drain exists there. Its shutdown/hw_params drains do **not** prove remove safety. `0047` publishes `audio_removing`, disarms/drains before codec unregister, and prevents concurrent callbacks or hotplug work from rearming. The v3 removal-lifetime concern is **not fixed by an explicit v4 remove drain**. |
-| Suspend/resume | **KEEP-ON-TOP** | Keep v4's cancellation before clock gating and full audio setup on resume, with `0046` error propagation and `0047` serialized suspension state. Cover letter: “a second suspend/resume cycle in the same boot can leave the audio datapath silent until reboot”. **KEPT limitation**, not fixed or tested here. |
+| Replug clock refusal | **REWORK-AS-DELTA** | `0063` keeps the worker armed for active capture on a ready link. Until full setup succeeds it retries once per second using valid ACR or the previous rate, without FIFO steering. The existing synchronous drain clears pending setup. |
+| Suspend/resume | **KEEP-ON-TOP** | `0047` drains before clock gating and retries full setup on resume. On audio refusal, `0064` restores CEC, HDMI, DMA and detect IRQs and queues hotplug detection before propagating the error. Cover letter: “a second suspend/resume cycle in the same boot can leave the audio datapath silent until reboot”. **KEPT limitation**, not fixed or tested here. |
 | Shared DT and Rock enablement | **REWORK-AS-DELTA** | v4 1/4 declares one DAI cell; 3/4 creates `hdmi_receiver_sound`, codec `hdmi_receiver 0`, and exact name **`RK3588 HDMI-IN`**; 4/4 enables Orange Pi only. `0049` enables that same shared card and `i2s7_8ch` in `rk3588-rock-5b.dtsi`, inherited by Rock 5B+ (also preserving 0006's Rock 5B/5T reach). Incompatible zero-cell wiring is retired. v4 owns fs×128 locally; its card omits the old `mclk-fs` property. |
 | Pre-capture clock tracking | **RETIRE** | 0005 starts its worker in plugin; v4 starts in hw_params and stops in shutdown. Retain v4's stream-scoped worker instead of restoring idle polling. Initial capture may start before ACR settles; this is a documented behavior trade, not a pre-lock guarantee. |
 | Invalid ACR / rate-validity backoff | **REWORK-AS-DELTA** | 0005's `!is_validfs()` selects a 1 s delay; v4 can continue ppm steering with fs=0. `0048` restores `if (!fs) { delay = 1000; goto out; }` before normal drift correction. v4's initial hw_params fallback to the requested rate, then 48 kHz, remains; measured recovery is not mislabeled as that fallback. |

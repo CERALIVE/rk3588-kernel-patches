@@ -10,9 +10,8 @@ carry macOS ``.DS_Store`` "Binary files ... differ" stanzas, which ``git apply``
 refuses ("cannot apply binary patch ... without full index line") even once headers
 exist.
 
-On top of that, upstream targeted v6.19-rc8 and we target the tag in kernel-pin.env,
-so a few context anchors have drifted. Those are re-anchored from an explicit,
-reviewable table (rebase/<tag>.rules) -- never inline in this file.
+Some context anchors have drifted from the tag in kernel-pin.env. Those are
+re-anchored from an explicit table (rebase/<tag>.rules), never inline here.
 
 Four lanes, one pipeline
 -------------------------
@@ -20,7 +19,7 @@ Four lanes, one pipeline
 patches this project authored, which have no upstream counterpart. ``backports/``
 holds patches taken from mainline, a stable tree, or lore. ``island/`` holds the
 already-generated mailbox members from a CeraLive rk3588-media-island release,
-byte-preserved and re-headed only to join this repository's ordinal sequence. All
+byte-preserved at source and re-headed for this repository's target and ordinals. All
 four lanes go through the same converter so that ``patches/`` stays fully generated.
 
 Retirement, not deletion
@@ -118,7 +117,7 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
 # Type-C: default Rp, idle PM and the FUSB302 RX backport with local bookends.
-SERIES_TOTAL = 58
+SERIES_TOTAL = 88
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -370,16 +369,8 @@ SERIES: tuple[Patch, ...] = (
                 "PHYREG26 for every SoC whose cfg opts in, RK3588 included -- and RK3588",
                 "is where CeraLive's NVMe and USB3 capture links live.",
                 "",
-                "Screened against v7.1.7: applies with no fuzz base-only AND stacked on",
-                "top of this series, touches one file no other member touches, and",
-                "introduces no symbol the base lacks (rockchip_combphy_updatel and the",
-                "RK3568_PHYREG* block are already there; PHYREG26 is defined by the",
-                "patch itself). Zero prerequisites.",
-                "",
-                "The two mainline commits that landed on this file since the posting --",
-                "0b31f297557f (Consolidate SSC configuration) and be2b5b17b705 (Always",
-                "configure SSC spread direction) -- are both absent from v7.1.7 and",
-                "neither touches the RTERM path, so no landed fix supersedes this.",
+                "The patch defines PHYREG26 and uses rockchip_combphy_updatel.",
+                "Neither SSC change (0b31f297557f or be2b5b17b705) touches RTERM.",
                 "",
                 "The open maintainer question is about the commit message, not the",
                 "payload: a Fixes: tag and an erratum reference change what the log says,",
@@ -429,14 +420,8 @@ SERIES: tuple[Patch, ...] = (
                 "dw-hdmi-qp carried its own pre-computed N/CTS table, which disagrees",
                 "with the shared helper for several TMDS rates and silently produces the",
                 "wrong audio clock regeneration. The posting deletes the private table",
-                "and calls drm_hdmi_acr_get_n_cts(), which v7.1.7 already exports from",
-                "drivers/gpu/drm/display/drm_hdmi_helper.c -- so the symbol it needs is",
-                "in the base and there are zero prerequisites.",
-                "",
-                "Screened against v7.1.7: applies with no fuzz base-only AND stacked.",
-                "The only mainline commit on this file since the posting is fb145be7964d",
-                "(Use the common TMDS char rate constant), which does not touch the N/CTS",
-                "path and does not supersede this.",
+                "and calls drm_hdmi_acr_get_n_cts() from drm_hdmi_helper.c.",
+                "The TMDS rate constant change (fb145be7964d) does not touch N/CTS.",
             ),
         ),
     ),
@@ -491,11 +476,8 @@ SERIES: tuple[Patch, ...] = (
                 "capture path was trying to report, and this series' own audio work",
                 "(0005/0006) is diagnosed from exactly that buffer.",
                 "",
-                "Screened against v7.1.7: applies with no fuzz base-only AND stacked,",
-                "two hunks in one file, no new symbol, zero prerequisites. It touches",
-                "the same file as 0011 and the two do not overlap -- 0011 rewrites the",
-                "N/CTS table, this one the audio enable/prepare hooks -- and applying",
-                "0011 then this one was verified clean in that order.",
+                "This changes the audio enable/prepare hooks in the same file as",
+                "0011 without overlapping its N/CTS changes.",
             ),
         ),
     ),
@@ -619,8 +601,8 @@ SERIES: tuple[Patch, ...] = (
             "be closed without a reset provider this SoC does not have.",
             "",
             "PROVENANCE. First-party CeraLive fix to imported code:",
-            "rst_lock, its four accessors and both hardirq handlers are all",
-            "v7.1.7's own, untouched by 0002/0003/0005/0006/0011/0012/0017.",
+            "the base driver supplies rst_lock, its four accessors and both",
+            "hardirq handlers.",
             "No upstream counterpart exists.",
             "",
             "EVIDENCE POINTER. Before/after on ONE Rock 5B+ with a physical",
@@ -737,9 +719,8 @@ SERIES: tuple[Patch, ...] = (
             "",
             "PROVENANCE. First-party CeraLive fix to imported code:",
             "hdmirx_tmds_clk_ratio_config(), hdmirx_wait_signal_lock() and",
-            "hdmirx_plugout() are v7.1.7's own, as reworked by the imported",
-            "0002 and 0026. No upstream counterpart exists, and none is",
-            "claimed.",
+            "hdmirx_plugout() come from the base driver with changes from",
+            "0002 and 0026. No upstream counterpart is claimed.",
             "",
             "EVIDENCE. Validated on REAL hardware -- a Radxa Rock 5B+ with a",
             "Sony FX3 at 3840x2160@59.94p, on a kernel differing from the",
@@ -797,7 +778,7 @@ SERIES: tuple[Patch, ...] = (
             "paragraph of the uvc-quirk-generalization plan. It applies only to",
             "the mainline v7.2 series and only to",
             "rk3588-rock-5b-5bp-5t.dtsi. The Orange Pi 5 Plus",
-            "and the vendor 6.1 kernel track are explicitly outside this",
+            "and the vendor kernel track are explicitly outside this",
             "exception.",
             "",
             "NON-GOALS. Do not change power-role, try-power-role, data-role,",
@@ -845,7 +826,7 @@ SERIES: tuple[Patch, ...] = (
             "by todo 32 and the 2026-08-27 amendment to the",
             "uvc-quirk-generalization plan. It applies only to the mainline v7.2",
             "series and rk3588-orangepi-5-plus.dts. Patch 0028 and every Rock",
-            "5B/5B+/5T file remain byte-unchanged; the vendor 6.1 track is outside",
+            "5B/5B+/5T file remain byte-unchanged; the vendor track is outside",
             "this amendment.",
             "",
             "NON-GOALS. This patch does not claim PR_SWAP now works on the Orange",
@@ -1415,6 +1396,434 @@ SERIES += (
             "Defer a busy final drain until enable succeeds instead of flushing",
             "acknowledged traffic. This cannot recover per-frame ACK history.",
             "https://lore.kernel.org/r/sashiko-outbox-237197@kernel.org",
+        ),
+    ),
+    Patch(
+        filename="0059-hdmirx-confirm-live-size.patch",
+        ordinal=59,
+        subject="media: synopsys: hdmirx: confirm live size changes before reporting them",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Sun, 27 Dec 2026 22:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "During a capture interruption the DMA timing registers can briefly",
+            "report a different active width with otherwise plausible blanking.",
+            "Confirm a changed size on a later sample before returning it to",
+            "a live query. Leave idle detection, DMA and IRQ policy alone.",
+        ),
+    ),
+    Patch(
+        filename="0060-hdmirx-drain-link-work.patch",
+        ordinal=60,
+        subject="media: synopsys: hdmirx: drain link work before masking completion IRQs",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 05:36:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Link setup waits for PHY writes and AVI reception. Keep the HDMI",
+            "interrupt available until both workers have stopped. Disable the",
+            "work items so a failed mode change cannot requeue hotplug during",
+            "teardown. Balance first enable and resume before detecting a link.",
+            "",
+            "Queue EDID changes on the same workqueue as other hotplug events",
+            "so the callback cannot run twice concurrently on different pools.",
+        ),
+    ),
+    Patch(
+        filename="0061-hdmirx-packet-snapshots.patch",
+        ordinal=61,
+        subject="media: synopsys: hdmirx: serialize packet header and body reads",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 05:38:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A header read selects the shared packet snapshot. Hold the register",
+            "lock across each AVI, audio information and clock recovery packet",
+            "so readers cannot change the selection under one another.",
+        ),
+    ),
+    Patch(
+        filename="0062-hdmirx-qualified-dma.patch",
+        ordinal=62,
+        subject="media: synopsys: hdmirx: qualify DMA timing on stable RGB input",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 05:39:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A transient DMA timing error can cost several frames on a stable",
+            "input. Check the received video code against measured and applied",
+            "timings. Only shorten the additional wait after clean completions",
+            "and restore it on faults. Keep unlocked-frame rejection enabled.",
+        ),
+    ),
+    Patch(
+        filename="0063-hdmirx-audio-replug-retry.patch",
+        ordinal=63,
+        subject="media: synopsys: hdmirx: retry audio setup after reconnect",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 10:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "If the clock rejects setup when a cable returns, an open capture",
+            "can stay silent until it is reopened. Retry full setup once per",
+            "second before touching the FIFO. Clear the pending retry only",
+            "after success or after draining the worker.",
+        ),
+    ),
+    Patch(
+        filename="0064-hdmirx-resume-irqs.patch",
+        ordinal=64,
+        subject="media: synopsys: hdmirx: restore receiver IRQs on audio resume failure",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 10:01:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "An audio clock failure must not leave video and hotplug detection",
+            "disabled. Restore the interrupts before returning the audio error.",
+            "Only start FIFO tracking after successful setup.",
+        ),
+    ),
+    Patch(
+        filename="0065-hdmirx-replug-rate.patch",
+        ordinal=65,
+        subject="media: synopsys: hdmirx: use a fresh audio rate on reconnect",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 10:30:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "An open capture used the old source rate until the first worker",
+            "tick even when the new rate was available. Clear the ACR receipt",
+            "before raising HPD and prefer a new valid rate at link setup.",
+            "Keep the previous rate as fallback while waiting for valid ACR.",
+        ),
+    ),
+    Patch(
+        filename="0066-hdmirx-audio-clock-baseline.patch",
+        ordinal=66,
+        subject="media: synopsys: hdmirx: establish FIFO level before steering audio",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 10:31:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "After setup or FIFO restart, comparing the first level with zero",
+            "can request a 450 ppm increase without observing a rising level.",
+            "Use that reading as the baseline for the next comparison.",
+        ),
+    ),
+    Patch(
+        filename="0067-hdmirx-wait-supported-audio.patch",
+        ordinal=67,
+        subject="media: synopsys: hdmirx: wait for supported audio after HBR detection",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 10:45:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A known 768 kHz transport is not a missing clock packet. Keep",
+            "audio disabled instead of applying the previous PCM clock to",
+            "the new source. Leave video running and retry full audio setup",
+            "when a supported rate returns.",
+        ),
+    ),
+    Patch(
+        filename="0068-hdmirx-audio-validity.patch",
+        ordinal=68,
+        subject="media: synopsys: hdmirx: reject stale audio on retries",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 11:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Do not retune from a cached packet after reconnect. Keep",
+            "unsupported audio muted through PCM reconfiguration and",
+            "check the cable on resume. An empty FIFO invalidates the",
+            "previous measurement even when clock data is missing.",
+        ),
+    ),
+    Patch(
+        filename="0069-hdmirx-power-order.patch",
+        ordinal=69,
+        subject="media: synopsys: hdmirx: balance failed power transitions",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 11:01:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Recover after a failed sleep transition without nesting IRQ",
+            "disables. Clear PHY completion before waking the next writer",
+            "and fence EDID changes while publishing or removing CEC.",
+        ),
+    ),
+    Patch(
+        filename="0070-hdmirx-frame-integrity.patch",
+        ordinal=70,
+        subject="media: synopsys: hdmirx: report damaged capture buffers",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 11:02:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Return a failed frame as an error without losing the next",
+            "buffer. Restore the lock wait on starvation or an applied",
+            "clock mismatch, including after the initial qualification.",
+        ),
+    ),
+    Patch(
+        filename="0071-hdmirx-live-progress.patch",
+        ordinal=71,
+        subject="media: synopsys: hdmirx: confirm progress on live timing retries",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 11:03:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Do not mistake frozen dimensions for a new mode while DMA",
+            "runs. Check signal lock on every retry and discard zero",
+            "timing totals before computing the frame rate.",
+        ),
+    ),
+    Patch(
+        filename="0072-hdmirx-powered-access.patch",
+        ordinal=72,
+        subject="media: synopsys: hdmirx: fence access after failed resume",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 11:04:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Block EDID changes and register access while clocks are off.",
+            "If controller resume fails, removal must not disable clocks",
+            "or interrupts again. Propagate initial enable errors too.",
+        ),
+    ),
+    Patch(
+        filename="0073-hdmirx-packet-and-write-receipts.patch",
+        ordinal=73,
+        subject="media: synopsys: hdmirx: reject old channel and PHY state",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 11:05:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Require receipt of channel metadata on the current link",
+            "before selecting multichannel routing. After a PHY write",
+            "timeout, disarm and drain its IRQ and wait for PHY reset",
+            "before issuing another write.",
+        ),
+    ),
+    Patch(
+        filename="0074-hdmirx-audio-recovery.patch",
+        ordinal=74,
+        subject="media: synopsys: hdmirx: keep unsupported audio muted across opens",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:10:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Distinguish missing clock data from unsupported transport on",
+            "first open and rediscovery. Gate I2S before disabling audio",
+            "and recover the FIFO even when a clock change fails.",
+        ),
+    ),
+    Patch(
+        filename="0075-hdmirx-dma-completion.patch",
+        ordinal=75,
+        subject="media: synopsys: hdmirx: retain faults on the first delivered frame",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:11:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Account for faults before the first eligible line interrupt.",
+            "Check the live AVI packet and drain the interrupt handler",
+            "before reclaiming buffers after a stop timeout.",
+        ),
+    ),
+    Patch(
+        filename="0076-hdmirx-start-format.patch",
+        ordinal=76,
+        subject="media: synopsys: hdmirx: validate the capture layout at stream start",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:12:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Require the queued format to match the hardware and reject",
+            "a link change during setup. Use the measured frame height",
+            "when choosing a default color matrix.",
+        ),
+    ),
+    Patch(
+        filename="0077-hdmirx-phy-recovery.patch",
+        ordinal=77,
+        subject="media: synopsys: hdmirx: check reset and link setup before reporting ready",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:13:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Use the reset operations supported by the RK3588 provider.",
+            "Do not count samples from a previous PHY configuration or",
+            "announce a link after a failed write.",
+        ),
+    ),
+    Patch(
+        filename="0078-hdmirx-device-lifetime.patch",
+        ordinal=78,
+        subject="media: synopsys: hdmirx: keep device state through final video close",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:14:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Keep open descriptors valid through removal and late probe",
+            "failure. Unwind control setup errors and restore CEC state",
+            "before enabling interrupts.",
+        ),
+    ),
+    Patch(
+        filename="0079-hdmirx-lock-acquisition.patch",
+        ordinal=79,
+        subject="media: synopsys: hdmirx: check lock across initial discovery and settling",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:35:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A stable source can lock before the interrupt is unmasked.",
+            "Always queue initial discovery. Refuse timer setup failure",
+            "and recheck the link before reporting a usable mode.",
+        ),
+    ),
+    Patch(
+        filename="0080-hdmirx-shared-registers.patch",
+        ordinal=80,
+        subject="media: synopsys: hdmirx: preserve audio state during CEC and AVI updates",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:36:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Use one locked update for the shared enable register.",
+            "Acknowledge only AVI in its handler so audio receipts survive.",
+        ),
+    ),
+    Patch(
+        filename="0081-hdmirx-format-metadata.patch",
+        ordinal=81,
+        subject="media: synopsys: hdmirx: respect NV24 padding and refresh color range",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:37:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "Use twice the padded luma stride for contiguous NV24 chroma.",
+            "Recheck color range in process context without restarting DMA.",
+        ),
+    ),
+    Patch(
+        filename="0082-hdmirx-delayed-source.patch",
+        ordinal=82,
+        subject="media: synopsys: hdmirx: listen for video after initial signal timeout",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Mon, 28 Dec 2026 18:50:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A powered source can start video after the acquisition window.",
+            "Listen again after timeout or lost lock and give the next",
+            "signal a fresh retry budget. Do not poll or publish an",
+            "unlocked input. Hardware setup failures remain bounded.",
+        ),
+    ),
+    Patch(
+        filename="0084-hdmirx-reconnect-xrun.patch",
+        ordinal=84,
+        subject="ASoC: hdmi-codec: rearm retained RK3588 capture after clock return",
+        provenance=NULL_OID,
+        author="Andres Cera <andres.cera@hotmail.com>",
+        date="Wed, 30 Dec 2026 01:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "An open capture can outlive the HDMI bit clock. Once audio is",
+            "stable again, request one PCM restart through codec-owned work.",
+            "Keep the receiver worker independent of ALSA and drain both",
+            "work items before detaching the capture stream.",
+        ),
+    ),
+    Patch(
+        filename="0085-i2s-consumer-clear.patch",
+        ordinal=85,
+        subject="ASoC: rockchip: i2s-tdm: Don't reset a pending clear in consumer mode",
+        provenance="6a4f9e7cf13ecbcc45ece48c7a0ce164feb120eb",
+        author="Tim Surber <me@timsurber.de>",
+        date="Wed, 11 Nov 2026 22:51:20 +0100",
+        origin=BACKPORTS,
+        backport=Backport(
+            upstream_subject="ASoC: rockchip: i2s-tdm: Don't reset a pending clear in consumer mode",
+            lore_msgid="20261111215125.3560398-1-me@timsurber.de",
+            note=(
+                "The external clock may stop before the FIFO clears. Resetting",
+                "the controller then can stall later captures until reboot.",
+                "Leave the clear pending and wait in prepare for clock return.",
+                "",
+                'Fixes: 081068fd6414 ("ASoC: rockchip: add support for i2s-tdm controller")',
+                "Signed-off-by: Tim Surber <me@timsurber.de>",
+                "Link: https://patch.msgid.link/20261111215125.3560398-1-me@timsurber.de",
+                "Signed-off-by: Mark Brown <broonie@kernel.org>",
+            ),
+        ),
+    ),
+    Patch(
+        filename="0086-hdmirx-clockless-open.patch",
+        ordinal=86,
+        subject="media: synopsys: hdmirx: accept capture parameters before link",
+        provenance=NULL_OID,
+        author="Andres Cera <Andres.cera@hotmail.com>",
+        date="Wed, 30 Dec 2026 15:30:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "An absent source does not mean the capture card is missing.",
+            "Remember the requested rate without consulting stale packets.",
+            "Start receiver audio on link arrival and recover retained PCM",
+            "after stable lock, even when power preceded the video signal.",
+        ),
+    ),
+    Patch(
+        filename="0087-i2s-defer-clockless-rx.patch",
+        ordinal=87,
+        subject="ASoC: rockchip: i2s-tdm: defer receive start until clear completes",
+        provenance=NULL_OID,
+        author="Andres Cera <Andres.cera@hotmail.com>",
+        date="Wed, 30 Dec 2026 15:31:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A previous stop may have left RX clear pending without a bit",
+            "clock. Allow a receive-only consumer to prepare, but do not",
+            "enable RX DMA requests until clear completes. Serialize a",
+            "delayed start with STOP and drain work before removing power.",
+        ),
+    ),
+    Patch(
+        filename="0088-hdmirx-locked-channel-error.patch",
+        ordinal=88,
+        subject="media: synopsys: hdmirx: flag locked channel errors on captured frames",
+        provenance=NULL_OID,
+        author="Andres Cera <Andres.cera@hotmail.com>",
+        date="Thu, 31 Dec 2026 12:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A channel error threshold interrupt is not a change of video mode.",
+            "Keep capture running when all three locks hold and report the",
+            "damaged frame at DMA idle. Recover loss of lock or sustained errors.",
         ),
     ),
 )
@@ -2060,7 +2469,7 @@ def split_mailbox(lines: list[str]) -> tuple[list[str], list[str]]:
     The RFC822 headers are dropped: this repository restates From/Date/Subject
     itself so the N/SERIES_TOTAL ordinal is ours. Everything between them and the
     bare '---' is the member's own message, which carries its Origin: trailers and
-    is therefore provenance, not decoration -- it is reproduced verbatim.
+    is therefore provenance. Keep the trailers intact in the generated header.
     """
     try:
         end = lines.index("---")
@@ -2121,7 +2530,6 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
     upstream_repo = pin["UPSTREAM_PATCHES_REPO"]
     upstream_rev = pin["UPSTREAM_PATCHES_REV"]
     tag = pin["KERNEL_TAG"]
-    tested = pin["UPSTREAM_TESTED_KERNEL"]
 
     header: list[str] = [
         # mbox delimiter. For the upstream lane the hex is the upstream commit that
@@ -2156,6 +2564,11 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
             )
         asset = f"rk3588-media-island-{island.tag}.mbox.tar"
         member = island_member_name(patch)
+        attribution = "the message is the release's."
+        # Only the integration preamble names the old base. Keep Origin intact.
+        if message and message[0].startswith("Manifest-selected integration hunks replayed from "):
+            message[0] = "Manifest-selected integration hunks from the island release."
+            attribution = "the Origin trailers are preserved."
         header += [
             *message,
             "",
@@ -2170,7 +2583,7 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
             f"{ISLAND}/{patch.filename} is that member byte-for-byte -- the mail",
             "header above is this repository's own, so the N/%d ordinal is ours and"
             % SERIES_TOTAL,
-            "the message is the release's. scripts/verify-island-provenance.py",
+            f"{attribution} scripts/verify-island-provenance.py",
             "re-fetches the asset, checks asset_sha256 and byte-compares every",
             "member, independently of scripts/build-series.py.",
             "",
@@ -2247,9 +2660,7 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
         ]
 
     if applied:
-        header += [
-            f"Re-anchored for {tag} (upstream developed this against {tested}):",
-        ]
+        header.append(f"Re-anchored for {tag}:")
         header += [
             f"  - {'replaced' if r.op == 'replace' else 'restored'} context line "
             f"`{r.anchor.strip()}`"
@@ -2300,8 +2711,10 @@ def build_patch(patch: Patch, rules: list[Rule], pin: dict[str, str]) -> str:
             "whoever lands it on a stable tree -- the lore link above has the real one.",
         ]
     else:
+        # Preserve the original mail text for the published series through 0058.
+        scope = "device tree" if patch.ordinal <= 58 else "kernel"
         header += [
-            "NOT upstream-bound: this targets the CeraLive device tree only and",
+            f"NOT upstream-bound: this targets the CeraLive {scope} only and",
             "is not a submission to linux-media, linux-rockchip or the fork",
             "parent. No Signed-off-by is added, because a DCO assertion belongs",
             "to whoever actually submits it.",

@@ -1,0 +1,49 @@
+diff --git a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+index 3a78c11..82a5ce3 100644
+--- a/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
++++ b/drivers/media/platform/synopsys/hdmirx/snps_hdmirx.c
+@@ -344,6 +344,8 @@ static void hdmirx_get_timings(struct snps_hdmirx_dev *hdmirx_dev,
+ 	val = hdmirx_readl(hdmirx_dev, DMA_STATUS3);
+ 	htotal = (val >> 16) & 0xffff;
+ 	vtotal = val & 0xffff;
++	if (!htotal || !vtotal)
++		return;
+ 
+ 	val = hdmirx_readl(hdmirx_dev, DMA_STATUS4);
+ 	hs = (val >> 16) & 0xffff;
+@@ -485,6 +487,10 @@ static int hdmirx_get_detected_timings(struct snps_hdmirx_dev *hdmirx_dev,
+ 
+ 	mutex_lock(&hdmirx_dev->work_lock);
+ retry:
++	if (signal_not_lock(hdmirx_dev)) {
++		ret = -ENOLCK;
++		goto out;
++	}
+ 	memset(timings, 0, sizeof(struct v4l2_dv_timings));
+ 	timings->type = V4L2_DV_BT_656_1120;
+ 
+@@ -538,6 +544,7 @@ retry:
+ 		   !hdmirx_confirm_size(&hdmirx_dev->timings.bt, bt,
+ 					&width, &height)) {
+ 		struct v4l2_fract period = v4l2_calc_timeperframe(&hdmirx_dev->timings);
++		u32 sequence = READ_ONCE(hdmirx_dev->stream.sequence);
+ 		u32 delay;
+ 
+ 		/* Re-read after one active frame, separately from polarity recovery. */
+@@ -548,9 +555,13 @@ retry:
+ 		delay = clamp_t(u64, DIV_ROUND_UP_ULL((u64)period.numerator * USEC_PER_SEC,
+ 						      period.denominator), 10000, 50000);
+ 		usleep_range(delay, delay + 1000);
+-		if (signal_not_lock(hdmirx_dev)) {
+-			ret = -ENOLCK;
+-			goto out;
++		/* A live DMA stall can leave the same wrong size latched.
++		 * A real mode change stops DMA until userspace reconfigures it.
++		 */
++		if (sequence == READ_ONCE(hdmirx_dev->stream.sequence) &&
++		    (hdmirx_readl(hdmirx_dev, DMA_CONFIG6) & HDMIRX_DMA_EN)) {
++			width = 0;
++			height = 0;
+ 		}
+ 		goto retry;
+ 	} else {

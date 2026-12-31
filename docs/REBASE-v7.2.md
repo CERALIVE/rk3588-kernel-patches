@@ -1,5 +1,172 @@
 # Rebase ledger — CeraLive target `v7.1.7` → `v7.2`
 
+## HDMI receiver lifetime and delivery
+
+First-party changes, December 28, 2026. Each is a separate source patch.
+
+* `0060`: A resolution worker can schedule hotplug recovery and both
+  workers depend on the HDMI interrupt during setup. Disable and drain
+  hotplug first so the resolution worker cannot restart it. Drain mode
+  changes before masking completion interrupts or unregistering CEC.
+  Start with both workers disabled and reopen them on probe and resume
+  after enabling the HDMI and DMA interrupts. Do not hold a worker's
+  mutex while waiting. Normal stream stop is a separate path.
+  Use `system_dfl_wq` for EDID changes as well as cable detection,
+  retries and initial detection. Linux only guarantees non-reentrant
+  execution of the same work item on the same queue. The EDID delay
+  remains one second.
+* `0061`: Reading the header selects a packet snapshot. Hold the raw
+  register lock through the last body read for AVI, audio clock recovery
+  and audio channel information. Keep parsing outside the lock.
+* `0062`: Match a fresh RGB AVI packet, or its HDMI vendor code when
+  the AVI code is zero, to the timing table, measured and applied signal.
+  Keep the two-frame wait during startup. Only after 30 clean completions
+  remove the extra wait, retaining unlocked-frame rejection. Restore the
+  wait on faults or stop. The applied and measured clocks must agree
+  within one 4 kHz step. Allow 50 ppm plus that step against the nominal
+  or permitted fractional rate. An independent source measured 593.976 MHz
+  at 4K60, about 40 ppm below nominal. A fixed one-step nominal limit
+  excluded it. Horizontal totals can round to adjacent multiples of four.
+  Neither timing nor resolution alone authorizes this path.
+
+`tests/hdmirx-shutdown.sh` exercises work cancellation, requeue and resume
+with a deterministic scheduler model. `tests/hdmirx-dma.sh` checks packet
+selection, clock and color exclusions, startup and live failures. Both
+compile helpers from the applied tree. This is not hardware qualification.
+In particular, the scope is progressive 8-bit RGB, not deep color or YCbCr.
+Verify suspend, remove during signal changes, high-rate input, audio
+and reconnect on the combined kernel before claiming hardware recovery.
+
+## HDMI live size confirmation
+
+First-party `0059`, December 27, 2026. During a 1080p interruption DMA
+reported 1280×1080 for about one frame. The old width, height and porch
+checks accepted it. During streaming, a valid size different from the
+applied size must now repeat after a frame interval (bounded to 10 to
+50 ms, plus scheduler slack). The query can make two such waits. A return
+to the applied size is immediate. An invalid timing clears the candidate
+and uses the original invalid-timing retry path. Loss of lock during the
+new wait returns `ENOLCK`. Repeated churn returns `ERANGE`.
+
+This affects timing queries only. No size is fabricated, no DMA validation
+is disabled and no missed frame is reconstructed. The steady capture stall
+is a separate open problem. The changed kernel still needs physical checks
+for live queries during a gap, real mode changes, unplug and reconnect.
+
+## HDMI-RX audio recovery on v7.2 (2026-12-28)
+
+Keep `0047` (worker lifetime) and `0048` (channel routing) unchanged.
+The two later fixes apply after `0062` and can be reviewed separately.
+
+* `0063`, device state and stop: the worker owns pending setup while armed. Clear
+  it only after disarming and synchronously draining the worker.
+* `0063`, link and worker: a ready link with active capture arms work even on
+  clock refusal. Retry full setup at most once per second, not FIFO
+  steering on a disabled path. Success resumes the normal 200 ms tick.
+* `0064`, resume: only successful setup starts tracking directly. Restore CEC and
+  receiver IRQs before returning the audio error so the normal 110 ms
+  hotplug check can rediscover the source. Keep controller errors fatal.
+
+Splitting these changes out of the draft leaves the applied v7.2 tree
+unchanged. No imported payload, kernel pin or hardware qualification changed.
+
+Subsequent first-party changes alter the driver:
+
+* `0065` clears only the ACR receipt before raising HPD. A new valid
+  packet supplies the first reconnect rate instead of waiting for the
+  worker. A cached body or unusable packet leaves the fallback unchanged.
+* `0066` uses the first nonzero FIFO reading as a baseline, not an
+  increase from zero. Existing thresholds and correction sizes still
+  apply once a trend is available.
+* `0067` distinguishes received 768 kHz transport (within 2 kHz) from
+  missing clock data at reconnect and in the worker. Keep audio off
+  through packet gaps until a supported rate permits full setup. Drain
+  before clearing this state on disconnect. This does not change video
+  enable bits or add support for decoding compressed audio.
+
+* `0068`: Require a received clock packet before adopting a recovered rate
+  on retry, FIFO recovery or ordinary tracking. An empty FIFO clears its
+  baseline even without a valid rate. Keep the unsupported transport wait
+  across PCM reconfiguration and check cable presence before resume setup.
+* `0069`: Roll back a failed sleep transition. Do not nest work and IRQ
+  disables after failed controller resume. Clear PHY status before waking
+  the waiter and serialize EDID access with the CEC adapter's lifetime.
+* `0070`: Mark a damaged frame as an error on completion, even if the
+  fault arrived before the idle interrupt. Preserve buffer rotation.
+  Require both buffers and a live clock within one tick of the configured
+  rate throughout qualification and delivery.
+* `0071`: While DMA runs, require a sequence advance before accepting a
+  changed size. A real mode change can stop DMA for reconfiguration.
+  Recheck lock on retries and reject zero totals before division.
+* `0072`: Close EDID before powering down. Reopen only after controller
+  setup. Fence register access and avoid disabling clocks and interrupts
+  twice on removal after a failed resume.
+* `0073`: Clear the audio InfoFrame receipt alongside ACR on reconnect.
+  Use stereo until current channel metadata arrives (RK3588 TRM Part 2,
+  `PKT_2_INT_STATUS` bit 13). Mask and drain a timed-out PHY write and
+  refuse subsequent writes until the next PHY reset.
+* `0062` formatting: align both DMA constants with the preceding definitions
+  at column 57. Refresh the C file index lines in `0060` through `0062` and
+  `0068` through `0073` to describe the actual intermediate files. No values
+  or control flow change. The original `0047` and `0048` payloads remain intact.
+* `0074`: Separate missing clock data from confirmed unsupported transport
+  through first open and resume. Disable I2S before global audio, enable
+  global audio first on setup, and reset the FIFO at the retained clock
+  after a failed rate change.
+* `0075`: Associate errors with the first eligible frame, acknowledge sampled
+  interrupts, check live AVI data and drain the handler on stop timeout.
+* `0076`: Validate the link generation, negotiated layout and buffer sizes at
+  stream start. Choose the default color matrix from the measured height.
+* `0077`: Use the reset provider's assert and deassert operations. Reject
+  partial PHY setup, bound retries, restart lock counting after reset and
+  keep an empty EDID disabled.
+* `0078`: Hold the video device's state until final close, unwind allocation
+  failures and replay CEC adapter state before enabling interrupts.
+* `0079`: Schedule first discovery even without another interrupt. Treat
+  missing timer completion or loss of lock during settling as a failed
+  acquisition. Recheck signal before returning to normal interrupts.
+* `0080`: Update the shared enable register under one lock. Clear only
+  the AVI receipt in its interrupt handler, not the audio receipts.
+* `0081`: Derive NV24 chroma stride from the padded luma stride. Validate
+  live color range changes in a worker before notifying clients.
+* `0082` (revised December 30): After two retries with 5 V present,
+  handle a lost lock (`-ENOLCK`) like a timeout (`-ENOLINK`). Keep HPD
+  high, arm lock interrupts and restore two retries for the next signal.
+  If lock is already high at first arm, queue one 50 ms check, not a
+  poll. Timer and PHY setup failures still stop after two retries.
+  `tests/test-link-recovery.sh` checks these paths on the applied driver.
+* `0083` (December 29, retired December 30): In the Rockchip I2S/TDM driver, wait for RX clear,
+  flush a nonempty FIFO once and verify zero level. Propagate errors from
+  the independent capture trigger before enabling DMA requests. Leave
+  playback, shared-clock starts and HDMI codec routing unchanged.
+* `0084` (December 30): Give opted-in capture providers a codec-owned
+  XRUN work item. Arm on link return with a configured stream or after
+  successful deferred setup, including PCM return without unplug. Wait
+  for two clean audio observations, then queue once. Drain receiver
+  work before cancelling the request and releasing the stream pointer.
+  This does not change I2S STOP, PREPARE or START.
+  S30 revision: sample lock before worker early exits. Resolution work
+  can restore the signal with 5 V retained and no audio link callback.
+  Trace link, sampled edges, bounded FIFO observations and codec XRUN.
+* `0085` (December 30): Tim Surber's mainline `6a4f9e7cf13e` leaves a
+  consumer clear pending at STOP and waits in PREPARE. The first two
+  hunks apply unchanged. The last uses five context-only tab adjustments
+  for the v7.2 DAI operations table. The added prepare line is unchanged.
+  This is separate from the retained capture case. See [the two
+  scenarios](I2S-RX-START.md).
+* `0086`: Supersede only the no-link rejection in `0047`. Drain the old
+  request before remembering a new rate, without scheduling clock work
+  on an absent input. Arm `0084` if power is present before lock.
+* `0088`: Report an isolated CED interrupt as a buffer error when all
+  three signal locks hold. Leave clock-change IRQs and unplug alone.
+  See [the qualification procedure](HDMIRX-CED.md).
+* `0087`: Keep the imported `0085` intact. After the bounded clear wait,
+  allow receive-only consumers to defer hardware start until RX clear
+  completes. Serialize the decision with STOP and drain before power-off.
+
+The helper tests simulate the packet and FIFO registers. They do not
+qualify physical reconnection, suspend or long-term synchronization.
+
 ## Type-C port 0 review revision on v7.2 (2026-12-16)
 
 First-party draft `0053` keeps the same controller match and zero-delay

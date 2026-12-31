@@ -1,0 +1,654 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// allow: SIZE_OK: one applied-driver translation unit with simulated hardware
+#include <assert.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <errno.h>
+#include <stddef.h>
+#include <string.h>
+#include "registers.inc"
+
+#define BIT(n) (1U << (n))
+#define GENMASK(h,l) ((~0U << (l)) & (~0U >> (31 - (h))))
+#define FIELD_PREP(mask,x) (((x) << __builtin_ctz(mask)) & (mask))
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
+#define container_of(p,t,m) ((t *)((char *)(p) - offsetof(t,m)))
+#define WRITE_ONCE(p,v) ((p) = (v))
+#define atomic_set(p,v) (*(p)=(v))
+#define time_after_eq(a,b) ((long)((a)-(b))>=0)
+#define HZ 1000
+static unsigned long jiffies;
+#define READ_ONCE(p) (p)
+#define __maybe_unused
+#define HDMIRX_RST_A 0
+#define HDMIRX_NUM_RST 4
+#define IRQ_HANDLED 1
+#define IRQ_NONE 0
+static int default_queue;
+#define system_dfl_wq (&default_queue)
+#define system_unbound_wq NULL
+#define msecs_to_jiffies(n) (n)
+#define min(a,b) ((a) < (b) ? (a) : (b))
+#define dev_get_drvdata(d) ((d)->rx)
+#define dev_err(d, ...) ((void)(d))
+#define v4l2_dbg(level, debug, d, ...) ((void)(d))
+#define v4l2_err(d, ...) fprintf(stderr, __VA_ARGS__)
+#define pinctrl_pm_select_sleep_state(d) 0
+#define pinctrl_pm_select_default_state(d) 0
+#define cancel_work_sync(w) assert((w) == &rx.range_work && !(irqs & rx.dma_irq))
+#define platform_device_unregister(p) assert(false)
+#define v4l2_debugfs_if_free(p) ((void)0)
+#define debugfs_remove_recursive(p) ((void)0)
+#define snps_hdmirx_cec_unregister(p) do { assert(!irqs && !rx.edid_ready); cec_removed++; } while (0)
+#define snps_hdmirx_cec_restore(p) do { \
+	assert(powered && !rx.clocks_off && !irqs && !rx.rst_lock); \
+	cec_restores++; \
+} while (0)
+#define vb2_video_unregister_device(p) (video_removed++)
+#define v4l2_ctrl_handler_free(p) ((void)0)
+#define v4l2_device_unregister(p) ((void)0)
+#define hdmirx_audio_stop(d) do { \
+	assert((d)->audio_lock); \
+	if ((d)->audio_removing) remove_stops++; \
+} while (0)
+#define hdmirx_audio_setup(d,f) ((void)(f), assert(false), -EIO)
+#define hdmirx_audio_source_fs(d) (assert(false), 0U)
+#define hdmirx_audio_fs(d,h) (assert(false), 0U)
+#define mod_delayed_work(q,w,t) assert(false)
+#define hdmirx_format_change(d) (formats++)
+#define hdmirx_dma_config(d) do { assert(!axi_low && formats); configs++; } while (0)
+#define tx_5v_power_present(d) cable
+#define v4l2_ctrl_s_ctrl(p,v) (*(p) = (v))
+#define V4L2_DV_RGB_RANGE_AUTO 0
+#define V4L2_DV_IT_CONTENT_TYPE_NO_ITC 0
+#define vb2_is_streaming(p) (*(p))
+#define vb2_queue_error(p) assert(false)
+#define video_drvdata(f) ((f)->stream)
+#define cec_get_edid_phys_addr(p,n,a) 0
+#define v4l2_phys_addr_validate(v,p,a) ((void)(v), 0)
+#define cec_phys_addr_invalidate(p) ((void)0)
+#define hdmirx_write_edid_data(d,p,n) assert(powered && (n))
+#define reinit_completion(p) (*(p) = 0)
+#define complete(p) do { \
+	if ((p) == &rx.cr_write_done) \
+		assert(!(*regptr(MAINUNIT_2_INT_STATUS) & PHYCREG_CR_WRITE_DONE)); \
+	*(p) = 1; \
+} while (0)
+#define mutex_lock(p) assert(!(*(p))++)
+#define mutex_unlock(p) assert((*(p))-- == 1)
+static void unlock(int **lock) { mutex_unlock(*lock); }
+#define guard(type) int *held __attribute__((cleanup(unlock))) = take
+#define scoped_guard(type,p) \
+	for (int *lk __attribute__((cleanup(unlock))) = take(p), *once = lk; once; once = NULL)
+static int *take(int *p) { mutex_lock(p); return p; }
+
+typedef uint32_t u32;
+typedef uint16_t u16;
+typedef uint8_t u8;
+typedef int irqreturn_t;
+struct work_struct { int unused; };
+struct delayed_work { struct work_struct work; bool pending, running; unsigned int disabled; int delay; };
+struct v4l2_device { int unused; };
+struct reset_control { int unused; };
+struct hdmirx_stream { struct snps_hdmirx_dev *hdmirx_dev; bool buf_queue; int ced_frame; };
+struct file { struct hdmirx_stream *stream; };
+struct v4l2_edid { u32 blocks, pad, start_block, reserved[5]; u8 *edid; };
+struct snps_hdmirx_dev {
+	int det_irq, dma_irq, hdmi_irq;
+	struct delayed_work delayed_work_hotplug, delayed_work_res_change;
+	struct work_struct range_work;
+	struct device *dev;
+	struct v4l2_device v4l2_dev;
+	struct hdmirx_stream stream;
+	int phy_rw_lock, cr_write_done, cr_read_done, avi_pkt_rcv, timer_base_lock;
+	int audio_lock, work_lock, stream_lock, rst_lock;
+	bool waiting_for_signal, phy_write_failed, clocks_off, audio_removing, edid_ready, audio_suspended;
+	bool audio_streaming, audio_running, hpd_trigger_level_high, plugged, link_ready, axi_fault, audio_wait_supported;
+	bool have_avi, tmds_clk_ratio_forced, tmds_clk_ratio;
+	u32 audio_fs, link_generation, dma_vic, stable_frames, edid_blocks_written, link_retries;
+	u32 ced_burst, ced_count;
+	unsigned long ced_window;
+	u8 edid[512], *regs;
+	void *audio_pdev;
+	int *rgb_range, *content_type, *detect_tx_5v_ctrl;
+	struct { int irq; } *cec;
+	struct { struct reset_control *rstc; } resets[HDMIRX_NUM_RST];
+};
+struct device { struct snps_hdmirx_dev *rx; };
+struct platform_device { struct device dev; };
+static struct snps_hdmirx_dev rx;
+static struct reset_control axi;
+static u32 regs[0x10000 / 4];
+static unsigned int irqs, samples, writes, completions, batches, resets, in_batch;
+static int cec_restores, remove_stops, cec_removed, video_removed, gated, formats, configs, drains, timeouts;
+static bool powered, cable, axi_low, pulsed, phy_low, split_lock, withhold;
+enum loss_point { NONE, AVI_LEVEL, AVI_EDGE, SETTLE_LEVEL, SETTLE_EDGE, REARM_EDGE, REARM_IRQ };
+static enum loss_point loss;
+static bool late_video, arrive_on_arm;
+static bool lost, miss_timer, timer_pending, no_avi;
+static int avi_wait;
+static unsigned int timer_drains, settle_count, avi_samples;
+static int fail_after_avi;
+static int bulk_error, clock_error, axi_error, grf_error;
+static u32 *regptr(int reg)
+{
+	assert(powered && reg >= 0 && !(reg % 4) && (unsigned)reg < sizeof(regs));
+	return &regs[reg / 4];
+}
+static void msleep(unsigned int ms)
+{
+	if (ms != 500) return;
+	assert(!rx.link_ready && !rx.have_avi);
+	assert(!(*regptr(MAINUNIT_0_INT_MASK_N) & TMDSQPCLK_LOCKED_CHG));
+	settle_count++;
+	if (loss == SETTLE_LEVEL) lost = true;
+	if (loss == SETTLE_EDGE) *regptr(MAINUNIT_0_INT_STATUS) |= TMDSQPCLK_OFF_CHG;
+}
+static u32 readl(u8 *addr)
+{
+	int reg = addr - rx.regs;
+	if (late_video && (reg == MAINUNIT_STATUS || reg == CMU_STATUS || reg == DMA_STATUS10))
+		return 0;
+	if (reg == MAINUNIT_STATUS) {
+		samples++;
+		if (split_lock && (samples <= 280 || samples == 302))
+			return 0;
+		return TMDSVALID_STABLE_ST;
+	}
+	if (reg == DMA_STATUS10) return lost ? 0 : HDMIRX_LOCK;
+	if (reg == CMU_STATUS) return TMDSQPCLK_LOCKED_ST;
+	return *regptr(reg);
+}
+/* The analog toggle sequence and the five CDR boundaries must all reach hardware. */
+static const u32 analog[] = {2, 3, 2, 2, 3, 2, 0, 1, 0, 0};
+static const u32 cdr[][2] = {
+	{0x20e9, 0x52da}, {0x20ea, 0x43cd}, {0x20eb, 0x35b3},
+	{0x20fb, 0x2799}, {0x20fc, 0x1b65},
+};
+#define BATCH (ARRAY_SIZE(analog) + ARRAY_SIZE(cdr))
+static void writel(u32 val, u8 *addr)
+{
+	int reg = addr - rx.regs;
+	if (arrive_on_arm && reg == MAINUNIT_0_INT_MASK_N && (val & TMDSQPCLK_LOCKED_CHG))
+		arrive_on_arm = late_video = false;
+	if (reg == MAINUNIT_0_INT_CLEAR)
+		*regptr(MAINUNIT_0_INT_STATUS) &= ~val;
+	if (reg == MAINUNIT_0_INT_MASK_N && (val & TMDSQPCLK_LOCKED_CHG) && loss == REARM_EDGE)
+		*regptr(MAINUNIT_0_INT_STATUS) |= TMDSQPCLK_LOCKED_CHG;
+	if (reg == MAINUNIT_2_INT_CLEAR)
+		*regptr(MAINUNIT_2_INT_STATUS) &= ~val;
+	if (reg == PHY_CONFIG) {
+		if (phy_low && !(val & PHY_RESET)) {
+			resets++;
+			in_batch = 0;
+		}
+		phy_low = val & PHY_RESET;
+	}
+	if (reg == PHYCREG_CONTROL) {
+		u32 a = *regptr(PHYCREG_CONFIG1), v = *regptr(PHYCREG_CONFIG2);
+		assert(!phy_low && resets && !rx.phy_write_failed && in_batch < BATCH);
+		assert(*regptr(MAINUNIT_2_INT_MASK_N) & PHYCREG_CR_WRITE_DONE);
+		assert(!(*regptr(MAINUNIT_2_INT_STATUS) & PHYCREG_CR_WRITE_DONE));
+		if (in_batch < ARRAY_SIZE(analog))
+			assert(a == SUP_DIG_ANA_CREGS_SUP_ANA_NC && v == analog[in_batch]);
+		else {
+			const u32 *pair = cdr[in_batch - ARRAY_SIZE(analog)];
+			assert(a == pair[0] && v == pair[1]);
+		}
+		writes++;
+		in_batch++;
+	}
+	*regptr(reg) = val;
+}
+static void mainunit_0_int_handler(struct snps_hdmirx_dev *, int, bool *);
+static void timer_irq(void)
+{
+	bool handled = false;
+	*regptr(MAINUNIT_0_INT_STATUS) |= TIMER_BASE_LOCKED_IRQ;
+	mainunit_0_int_handler(&rx, TIMER_BASE_LOCKED_IRQ, &handled);
+	assert(handled && rx.timer_base_lock);
+	assert(!(*regptr(MAINUNIT_0_INT_MASK_N) & TIMER_BASE_LOCKED_IRQ));
+}
+static void mainunit_2_int_handler(struct snps_hdmirx_dev *, int, bool *);
+static void deliver(void)
+{
+	bool handled = false;
+	*regptr(MAINUNIT_2_INT_STATUS) |= PHYCREG_CR_WRITE_DONE;
+	mainunit_2_int_handler(&rx, PHYCREG_CR_WRITE_DONE, &handled);
+	assert(handled && rx.cr_write_done);
+	assert(!(*regptr(MAINUNIT_2_INT_MASK_N) & PHYCREG_CR_WRITE_DONE));
+}
+static void synchronize_irq(int irq)
+{
+	assert(irq == rx.hdmi_irq && !(*regptr(MAINUNIT_2_INT_MASK_N) & PHYCREG_CR_WRITE_DONE));
+	if (timer_pending) {
+		assert(!(*regptr(MAINUNIT_0_INT_MASK_N) & TIMER_BASE_LOCKED_IRQ));
+		timer_irq();
+		timer_drains++;
+		timer_pending = false;
+		return;
+	}
+	/* A handler sampled the old mask before the timeout. */
+	deliver();
+	drains++;
+}
+static int wait_for_completion_timeout(int *done, int limit)
+{
+	assert(!*done && (irqs & rx.hdmi_irq));
+	if (done == &rx.timer_base_lock) {
+		assert(limit == 20 && (*regptr(MAINUNIT_0_INT_MASK_N) & TIMER_BASE_LOCKED_IRQ));
+		assert(*regptr(GLOBAL_TIMER_REF_BASE) == 428571429);
+		if (miss_timer) {
+			timer_pending = true;
+			return 0;
+		}
+		timer_irq();
+		return *done;
+	}
+	if (done == &rx.avi_pkt_rcv) {
+		avi_samples = samples;
+		assert(!rx.link_ready && !rx.have_avi);
+		assert(!(*regptr(MAINUNIT_2_INT_MASK_N) & TMDSVALID_STABLE_CHG));
+		assert(limit == 50);
+		avi_wait += limit;
+		if (no_avi) return 0;
+		if (loss == AVI_LEVEL) {
+			lost = true;
+			return 0;
+		}
+		if (loss == AVI_EDGE) *regptr(MAINUNIT_2_INT_STATUS) |= TMDSVALID_STABLE_CHG;
+		if (fail_after_avi) axi_error = 2;
+		return 1;
+	}
+	assert(done == &rx.cr_write_done && limit == 20);
+	if (withhold) {
+		timeouts++;
+		return 0;
+	}
+	deliver();
+	completions++;
+	if (in_batch == BATCH) batches++;
+	return *done;
+}
+#define regmap_read(g,r,v) (*(v) = HDMIRXPHY_SRAM_INIT_DONE, grf_error)
+#define regmap_write(g,r,v) (grf_error)
+#define clk_bulk_prepare_enable(n,c) (powered = !clock_error, clock_error)
+#define clk_bulk_disable_unprepare(n,c) do { assert(powered && rx.clocks_off); powered = false; gated++; } while (0)
+static int assert_bulk(void) { return bulk_error == 1 ? -EIO : 0; }
+#define reset_control_bulk_assert(n,r) assert_bulk()
+#define reset_control_bulk_deassert(n,r) (bulk_error == 2 ? -EIO : 0)
+static void usleep_range(int low, int high)
+{
+	assert(!rx.rst_lock && high > low);
+	if (axi_low && low >= 150) pulsed = true;
+}
+static int reset_control_assert(struct reset_control *r)
+{
+	assert(powered && r == &axi && !rx.rst_lock && rx.stream_lock);
+	if (axi_error == 1) return -EIO;
+	axi_low = true;
+	pulsed = false;
+	return 0;
+}
+static int reset_control_deassert(struct reset_control *r)
+{
+	assert(r == &axi && axi_low && pulsed && !rx.rst_lock && rx.stream_lock);
+	if (axi_error == 2) return -EIO;
+	axi_low = false;
+	return 0;
+}
+static void hdmirx_audio_link(struct snps_hdmirx_dev *d, bool ready)
+{
+	if (ready) assert(d->plugged && !d->phy_write_failed && in_batch == BATCH);
+	d->audio_running = ready;
+}
+static int hdmirx_phy_config(struct snps_hdmirx_dev *);
+static void queue_delayed_work(void *queue, struct delayed_work *work, int delay)
+{
+	assert(queue == system_dfl_wq);
+	if (!work->disabled && !work->pending) {
+		work->pending = true;
+		work->delay = delay;
+	}
+}
+static void cancel_delayed_work(struct delayed_work *w) { w->pending = false; }
+static void cancel_delayed_work_sync(struct delayed_work *work)
+{
+	cancel_delayed_work(work);
+	if (work->running) {
+		assert(!hdmirx_phy_config(&rx));
+		if (work == &rx.delayed_work_res_change)
+			queue_delayed_work(system_dfl_wq, &rx.delayed_work_hotplug, 200);
+		work->running = false;
+	}
+}
+static inline void disable_delayed_work_sync(struct delayed_work *work)
+{
+	work->disabled++;
+	cancel_delayed_work_sync(work);
+}
+
+static inline void enable_delayed_work(struct delayed_work *work)
+{
+	assert(work->disabled == 1);
+	work->disabled--;
+}
+
+static int depth[9];
+static void disable_irq(int irq)
+{
+	if (!depth[irq]++) {
+		assert(irqs & irq);
+		irqs &= ~irq;
+	}
+}
+static void enable_irq(int irq)
+{
+	assert(depth[irq] && !(irqs & irq));
+	if (!--depth[irq]) irqs |= irq;
+	if (irq == rx.hdmi_irq && loss == REARM_IRQ &&
+	    (*regptr(MAINUNIT_0_INT_MASK_N) & TMDSQPCLK_LOCKED_CHG)) {
+		bool handled = false;
+		mainunit_0_int_handler(&rx, TMDSQPCLK_LOCKED_CHG, &handled);
+		assert(handled && !rx.link_ready);
+	}
+}
+
+/* LINK_FUNCTIONS */
+
+static struct delayed_work *hot = &rx.delayed_work_hotplug;
+static struct delayed_work *res = &rx.delayed_work_res_change;
+static void run(struct delayed_work *w, int delay)
+{
+	assert(w->pending && !w->running && !w->disabled && w->delay == delay);
+	w->pending = false;
+	w->running = true;
+	if (w == hot) hdmirx_delayed_work_hotplug(&w->work);
+	else hdmirx_delayed_work_res_change(&w->work);
+	w->running = false;
+}
+static void drain_matrix(struct device *dev)
+{
+	for (int i = 0; i < 16; i++) {
+		int mask = i ^ 8;
+		hot->pending = mask & 1;
+		res->pending = mask & 2;
+		hot->running = mask & 4;
+		res->running = mask & 8;
+		writes = completions = batches = 0;
+		hdmirx_disable_irq(dev);
+		if (timeouts || hot->pending || res->pending) {
+			fprintf(stderr, "lost completions=%d pending hotplug=%d mode=%d\n",
+				timeouts, hot->pending, res->pending);
+			assert(false);
+		}
+		assert(!irqs && !hot->running && !res->running);
+		assert(batches == (unsigned)(!!(mask & 4) + !!(mask & 8)));
+		assert(writes == BATCH * batches);
+		assert(completions == writes);
+		queue_delayed_work(system_dfl_wq, hot, 0);
+		queue_delayed_work(system_dfl_wq, res, 0);
+		assert(!hot->pending && !res->pending);
+		hdmirx_enable_irq(dev);
+		assert(irqs == 7 && hot->pending && !res->pending);
+		queue_delayed_work(system_dfl_wq, res, 0);
+		assert(res->pending);
+	}
+}
+
+static void retry_without_irq(void)
+{
+	unsigned int before = resets;
+	writes = completions = 0;
+	withhold = true;
+	run(hot, 110);
+	assert(timeouts == 1 && writes == 1 && rx.phy_write_failed && drains == 1);
+	assert(!rx.plugged && !rx.audio_running && !res->pending && !*regptr(CORE_CONFIG));
+	withhold = false;
+	assert(hdmirx_phy_register_write(&rx, 0, 0) == -ETIMEDOUT && writes == 1);
+	/* A second stale status is pending in hardware, not the completion object. */
+	*regptr(MAINUNIT_2_INT_STATUS) |= PHYCREG_CR_WRITE_DONE;
+	run(hot, 200);
+	assert(resets == before + 2 && writes == BATCH + 1 && completions == BATCH);
+	assert(rx.plugged && rx.audio_running && !hot->pending && !rx.phy_write_failed);
+	split_lock = true;
+	run(res, 50);
+	assert(avi_samples == 323 && formats == 1 && configs == 1 && pulsed);
+	assert(!hot->pending && !res->pending && !rx.link_retries);
+	split_lock = false;
+}
+static void failed_mode_recovery(void)
+{
+	for (int error = 1; error <= 2; error++) {
+		int before = configs;
+		u32 generation = rx.link_generation;
+		axi_error = error;
+		process_signal_change(&rx);
+		assert(rx.link_generation == generation + 1 && !rx.have_avi && !rx.link_ready);
+		run(res, 50);
+		assert(!rx.plugged && !rx.audio_running && rx.axi_fault && configs == before);
+		run(hot, 200);
+		assert(!rx.plugged && !res->pending);
+		axi_error = 0;
+		run(hot, 200);
+		assert(!axi_low && rx.plugged && !rx.axi_fault);
+		run(res, 50);
+		assert(configs == before + 1);
+	}
+	int before = configs;
+	fail_after_avi = 1;
+	process_signal_change(&rx);
+	run(res, 50);
+	assert(!rx.link_ready && !rx.have_avi && !rx.plugged && configs == before && rx.axi_fault);
+	fail_after_avi = axi_error = 0;
+	run(hot, 200);
+	run(res, 50);
+	before++;
+	assert(configs == before && !rx.axi_fault);
+	unsigned int last = samples;
+	process_signal_change(&rx);
+	withhold = true;
+	run(res, 50);
+	assert(!rx.plugged && !rx.audio_running && samples == last && configs == before);
+	run(hot, 200);
+	run(hot, 200);
+	assert(!hot->pending && !res->pending && !rx.plugged && !rx.audio_running);
+	assert(!*regptr(CORE_CONFIG) && !rx.link_ready);
+	assert(!*regptr(MAINUNIT_0_INT_MASK_N) && !*regptr(MAINUNIT_2_INT_MASK_N));
+	withhold = false;
+}
+static void cable_edge(bool present)
+{
+	cable = present;
+	assert(hdmirx_5v_det_irq_handler(rx.det_irq, &rx) == IRQ_HANDLED);
+	run(hot, 10);
+	assert(*rx.detect_tx_5v_ctrl == present);
+}
+static void handshake_timeouts(void)
+{
+	u32 failures[] = {PDDQ_ACK, HDMI_DISABLE_ACK};
+	for (unsigned i = 0; i < ARRAY_SIZE(failures); i++) {
+		*regptr(PHY_STATUS) = failures[i];
+		assert(hdmirx_phy_config(&rx) == -ETIMEDOUT);
+	}
+	*regptr(PHY_STATUS) = 0;
+}
+static void initial_discovery(void)
+{
+	int before = configs;
+	cable_edge(false);
+	cable_edge(true);
+	assert(!signal_not_lock(&rx));
+	assert(!rx.link_retries && !rx.link_ready && res->pending);
+	/* Already high when discovery starts; no further IRQ will arrive. */
+	run(res, 50);
+	assert(configs == before + 1 && rx.link_ready && rx.have_avi);
+	assert(*regptr(MAINUNIT_0_INT_MASK_N) & TMDSQPCLK_LOCKED_CHG);
+	assert(*regptr(MAINUNIT_2_INT_MASK_N) & TMDSVALID_STABLE_CHG);
+	assert(!res->pending && !hot->pending);
+}
+static void masked_loss(void)
+{
+	for (enum loss_point point = AVI_LEVEL; point <= REARM_IRQ; point++) {
+		int before = configs, events = formats;
+		unsigned int slept = settle_count;
+		loss = point;
+		avi_wait = 0;
+		process_signal_change(&rx);
+		run(res, 50);
+		if (point == AVI_LEVEL) {
+			assert(avi_wait == 50);
+			assert(!(*regptr(PKT_2_INT_MASK_N) & PKTDEC_AVIIF_RCV_IRQ));
+		}
+		if (point == AVI_LEVEL || point == AVI_EDGE) assert(settle_count == slept);
+		else assert(settle_count == slept + 1);
+		assert(!rx.link_ready && !rx.have_avi && !rx.plugged && !rx.audio_running);
+		assert(configs == before && formats == events && !res->pending);
+		assert(!(*regptr(MAINUNIT_0_INT_MASK_N) & TMDSQPCLK_LOCKED_CHG));
+		lost = false;
+		loss = NONE;
+		run(hot, 200);
+		run(res, 50);
+		assert(rx.link_ready && rx.have_avi && configs == before + 1 && !rx.link_retries);
+	}
+}
+static void stable_without_avi(void)
+{
+	no_avi = true;
+	avi_wait = 0;
+	process_signal_change(&rx);
+	run(res, 50);
+	assert(avi_wait == 300 && rx.link_ready && !rx.have_avi);
+	assert(!(*regptr(PKT_2_INT_MASK_N) & PKTDEC_AVIIF_RCV_IRQ));
+	no_avi = false;
+}
+static void delayed_video(bool arrive_at_arm)
+{
+	int before = configs, events = formats;
+	cable_edge(false);
+	late_video = true;
+	cable_edge(true);
+	for (int retry = 0; retry < 2; retry++) {
+		run(res, 50);
+		assert(!rx.link_ready && !rx.audio_running && !res->pending);
+		run(hot, 200);
+	}
+	arrive_on_arm = arrive_at_arm;
+	run(res, 50);
+	assert(cable && rx.plugged && *regptr(CORE_CONFIG));
+	assert((*regptr(SCDC_CONFIG) & (HPDLOW | POWERPROVIDED)) == POWERPROVIDED);
+	assert(!rx.tmds_clk_ratio_forced && !(*regptr(PHY_CONFIG) & TMDS_CLOCK_RATIO));
+	assert(irqs & rx.hdmi_irq);
+	assert(*regptr(MAINUNIT_0_INT_MASK_N) & TMDSQPCLK_LOCKED_CHG);
+	assert(*regptr(MAINUNIT_2_INT_MASK_N) & TMDSVALID_STABLE_CHG);
+	assert(!rx.link_ready && !rx.have_avi && !rx.audio_running && !hot->pending);
+	assert(configs == before && formats == events && res->pending == arrive_at_arm);
+	if (!arrive_at_arm) {
+		/* No 5 V change: only the clock interrupt can wake the receiver. */
+		late_video = false;
+		*regptr(MAINUNIT_0_INT_STATUS) |= TMDSQPCLK_LOCKED_CHG;
+		assert(hdmirx_hdmi_irq_handler(rx.hdmi_irq, &rx) == IRQ_HANDLED);
+	}
+	assert(!rx.link_ready && !rx.audio_running && !hot->pending);
+	run(res, 50);
+	assert(rx.link_ready && rx.have_avi && rx.audio_running && !rx.link_retries);
+	assert(configs == before + 1 && formats == events + 1 && !res->pending && !hot->pending);
+}
+static void timer_timeout(void)
+{
+	int before = configs;
+	unsigned int programmed = writes;
+	miss_timer = true;
+	process_signal_change(&rx);
+	run(res, 50);
+	assert(!rx.link_ready && !rx.plugged && !rx.audio_running && timer_drains == 1);
+	for (unsigned int retry = 1; retry <= 2; retry++) {
+		run(hot, 200);
+		assert(!rx.plugged && !rx.audio_running && !rx.link_ready && !res->pending);
+		assert(!*regptr(CORE_CONFIG) && timer_drains == 1 + retry);
+	}
+	assert(!hot->pending && configs == before && writes == programmed);
+	assert(!*regptr(MAINUNIT_0_INT_MASK_N) && !*regptr(MAINUNIT_2_INT_MASK_N));
+	miss_timer = false;
+	initial_discovery();
+}
+static void edid_and_power(struct device *dev)
+{
+	struct file file = { &rx.stream };
+	u8 bytes[128] = {0};
+	struct v4l2_edid edid = { .edid = bytes };
+	cable_edge(false);
+	cable_edge(true);
+	assert(rx.plugged && *regptr(CORE_CONFIG));
+	assert(!hdmirx_set_edid(&file, NULL, &edid));
+	assert(!*regptr(CORE_CONFIG) && !rx.edid_blocks_written);
+	run(hot, 1000);
+	assert(!rx.plugged && !*regptr(CORE_CONFIG));
+	cable_edge(false);
+	cable_edge(true);
+	assert(!rx.plugged && !*regptr(CORE_CONFIG));
+	assert(!hdmirx_suspend(dev) && !irqs && !powered && rx.clocks_off);
+	hdmirx_writel(&rx, CORE_CONFIG, 1);
+	hdmirx_update_bits(&rx, CORE_CONFIG, 1, 1);
+	assert(!hdmirx_readl(&rx, CORE_CONFIG));
+	for (bulk_error = 1; bulk_error <= 2; bulk_error++) {
+		assert(hdmirx_resume(dev) == -EIO && !irqs && !powered && rx.clocks_off);
+		assert(!hdmirx_suspend(dev) && hot->disabled == 1 && res->disabled == 1);
+	}
+	bulk_error = 0;
+	assert(!hdmirx_resume(dev) && irqs == 15 && powered && rx.edid_ready);
+	run(hot, 110);
+	assert(!rx.plugged && !*regptr(CORE_CONFIG));
+	edid.blocks = 1;
+	assert(!hdmirx_set_edid(&file, NULL, &edid));
+	grf_error = -EIO;
+	run(hot, 1000);
+	assert(!rx.plugged && !rx.audio_running && !*regptr(CORE_CONFIG));
+	grf_error = 0;
+	run(hot, 200);
+	assert(rx.plugged && rx.audio_running && *regptr(CORE_CONFIG));
+}
+int main(void)
+{
+	struct platform_device pdev = { .dev = { &rx } };
+	struct device *dev = &pdev.dev;
+	typeof(*rx.cec) cec = { 8 };
+	int power = 0;
+	rx.dev = dev;
+	rx.stream.hdmirx_dev = &rx;
+	rx.det_irq = 1;
+	rx.dma_irq = 2;
+	rx.hdmi_irq = 4;
+	rx.regs = (u8 *)regs;
+	rx.resets[HDMIRX_RST_A].rstc = &axi;
+	rx.detect_tx_5v_ctrl = &power;
+	rx.hpd_trigger_level_high = true;
+	rx.edid_blocks_written = 1;
+	rx.edid_ready = cable = true;
+	assert(!hdmirx_enable(dev));
+	rx.cec = &cec;
+	irqs = 7;
+	drain_matrix(dev);
+	hdmirx_disable_irq(dev);
+	hdmirx_enable_irq(dev);
+	irqs |= cec.irq;
+	retry_without_irq();
+	failed_mode_recovery();
+	handshake_timeouts();
+	initial_discovery();
+	masked_loss();
+	stable_without_avi();
+	timer_timeout();
+	delayed_video(false);
+	delayed_video(true);
+	edid_and_power(dev);
+	assert(!hdmirx_suspend(dev));
+	clock_error = -EIO;
+	assert(hdmirx_resume(dev) == -EIO && !powered && !irqs);
+	int before = gated;
+	hdmirx_remove(&pdev);
+	assert(remove_stops == 1 && cec_removed == 1 && video_removed == 1 && gated == before && rx.audio_removing);
+	assert(hot->disabled == 1 && res->disabled == 1);
+	printf("PASS: 16 drain combinations, late completion, bounded recovery, AXI, lock, EDID, PM, initial discovery, masked loss, timer recovery and delayed video; CEC restores: %d\n", cec_restores);
+}

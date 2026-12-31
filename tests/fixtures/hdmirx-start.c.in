@@ -1,0 +1,313 @@
+/* Applied receiver logic, with in-memory registers and a two-buffer vb2 queue. */
+#include <assert.h>
+#include <errno.h>
+#include <linux/videodev2.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef uint32_t u32;
+typedef uint8_t u8;
+#define BIT(n) (1U << (n))
+#define GENMASK(h,l) ((~0U >> (31-(h))) & (~0U << (l)))
+#define FIELD_GET(m,v) (((v) & (m)) >> __builtin_ctz(m))
+#define FIELD_PREP(m,v) (((u32)(v) << __builtin_ctz(m)) & (m))
+#define ALIGN(v,a) (((v)+(a)-1) & ~((a)-1))
+#define ARRAY_SIZE(a) (sizeof(a)/sizeof(*(a)))
+#include "types.inc"
+
+struct v4l2_format_info {
+	u32 format, mem_planes, comp_planes, bpp[2], hdiv, vdiv;
+};
+static const struct v4l2_format_info *v4l2_format_info(u32 fmt)
+{
+	static const struct v4l2_format_info formats[] = {
+		{ V4L2_PIX_FMT_BGR24, 1, 1, {3}, 1, 1 },
+		{ V4L2_PIX_FMT_NV12, 1, 2, {1, 2}, 2, 2 },
+		{ V4L2_PIX_FMT_NV16, 1, 2, {1, 2}, 2, 1 },
+		{ V4L2_PIX_FMT_NV24, 1, 2, {1, 2}, 1, 1 },
+	};
+	for (unsigned int i = 0; i < ARRAY_SIZE(formats); i++)
+		if (formats[i].format == fmt)
+			return &formats[i];
+	return NULL;
+}
+#define v4l2_fill_pixfmt_mp(p,f,w,h) ((void)0)
+#define v4l2_dbg(l,d,dev,...) ((void)(dev))
+#define v4l2_err(dev,...) ((void)(dev))
+struct v4l2_device { int unused; };
+union hdmi_infoframe { struct hdmi_avi_infoframe avi; };
+#define hdmi_infoframe_unpack(f,p,n) hdmi_avi_infoframe_unpack(&(f)->avi,p,n)
+struct work_struct { bool pending; };
+
+enum vb2_buffer_state { VB2_BUF_STATE_QUEUED };
+struct vb2_queue { struct hdmirx_stream *stream; };
+struct vb2_buffer { struct vb2_queue *vb2_queue; u32 num_planes, size, returns; };
+struct vb2_v4l2_buffer { struct vb2_buffer vb2_buf; };
+struct hdmirx_buffer {
+	struct vb2_v4l2_buffer vb;
+	struct hdmirx_buffer *next, *queue;
+	u32 buff_addr[2];
+};
+struct hdmirx_stream {
+	struct snps_hdmirx_dev *hdmirx_dev;
+	struct vb2_queue buf_queue;
+	struct hdmirx_buffer *buf_head, *curr_buf, *next_buf;
+	struct v4l2_pix_format_mplane pixm;
+	const struct v4l2_format_info *out_finfo;
+	int sequence, frame_error, line_flag_int_cnt, irq_stat, stopping;
+	int ced_frame;
+};
+struct snps_hdmirx_dev {
+	struct hdmirx_stream stream;
+	struct v4l2_device v4l2_dev;
+	struct v4l2_dv_timings timings;
+	struct hdmirx_colorimetry colorimetry;
+	struct work_struct range_work;
+	u8 avi_vic, avi_range;
+	bool have_avi;
+	unsigned int rgb_range, content_type, events;
+	u32 regs[0x5000], cur_fmt_fourcc, link_generation;
+	enum hdmirx_pix_fmt pix_fmt;
+	bool clocks_off, link_ready, work_lock, stream_lock, rst_lock;
+};
+static struct snps_hdmirx_dev dev;
+#define vb2_is_streaming(q) ((q)->stream->hdmirx_dev->regs[DMA_CONFIG6] & HDMIRX_DMA_EN)
+#define v4l2_ctrl_s_ctrl(c,val) do { assert(!dev.rst_lock); (c)=(val); } while (0)
+#define v4l2_event_queue(d,e) do { assert(!dev.rst_lock && (e)->type == V4L2_EVENT_SOURCE_CHANGE); dev.events++; } while (0)
+#define queue_work(w,q) do { assert(!dev.rst_lock); (q)->pending=true; } while (0)
+#define vb2_get_drv_priv(q) ((q)->stream)
+#define container_of(p,t,m) ((t *)((char *)(p)-offsetof(t,m)))
+#define to_vb2_v4l2_buffer(p) container_of(p,struct vb2_v4l2_buffer,vb2_buf)
+#define vb2_dma_contig_plane_dma_addr(v,i) (0x1000U)
+#define vb2_plane_size(v,i) ((v)->size)
+#define vb2_buffer_done(v,s) (assert((s)==VB2_BUF_STATE_QUEUED), (v)->returns++)
+#define HDMIRX_PLANE_Y 0
+#define HDMIRX_PLANE_CBCR 1
+#define list_for_each_entry(b,h,q) for ((b)=*(h); (b); (b)=(b)->next)
+#define list_for_each_entry_safe(b,t,h,q) for ((b)=*(h); (b) && ((t)=(b)->next,1); (b)=(t))
+#define list_first_entry_or_null(h,type,q) (*(h))
+static void list_add_tail(struct hdmirx_buffer **node, struct hdmirx_buffer **head)
+{
+	while (*head)
+		head = &(*head)->next;
+	*head = container_of(node, struct hdmirx_buffer, queue);
+	(*head)->next = NULL;
+}
+#define list_del(q) (stream->buf_head=stream->buf_head->next)
+#define READ_ONCE(x) (x)
+#define atomic_set(p,v) (*(p)=(v))
+#define WRITE_ONCE(x,y) ((x)=(y))
+#define spin_lock_irqsave(l,f) ((void)(f))
+#define spin_unlock_irqrestore(l,f) ((void)(f))
+static bool *take(bool *l) { assert(!*l); *l=true; return l; }
+static void drop(bool **l) { **l=false; }
+#define LOCK(n) bool *n __attribute__((cleanup(drop))) = take
+#define UNIQUE(n) NAME_LOCK(n)
+#define NAME_LOCK(n) LOCK(held##n)
+#define guard(t) UNIQUE(__LINE__)
+#define scoped_guard(t,l) for (LOCK(held)(l); *held; *held=false)
+#define lockdep_assert_held(l) assert(*(l))
+#define hdmirx_readl(rx,r) ((rx)->regs[r])
+#define readl(p) (*(volatile u32 *)(p))
+#define writel(v,p) do { assert(rx->rst_lock); *(p)=(v); } while (0)
+
+/* Optional VIC tuning runs between the start snapshot and the commit. */
+static bool new_generation;
+static void hdmirx_dma_set_vic(struct snps_hdmirx_dev *rx, const struct v4l2_bt_timings *bt)
+{
+	assert(rx->work_lock && rx->stream_lock && !rx->rst_lock && bt->height);
+	if (new_generation)
+		rx->link_generation++;
+}
+#include "start.inc"
+
+static struct vb2_queue queue = { &dev.stream };
+static struct hdmirx_buffer buffers[2];
+static void setup(enum hdmirx_pix_fmt input, u32 store, bool interlaced)
+{
+	struct hdmirx_stream *s = &dev.stream;
+	memset(&dev, 0, sizeof(dev));
+	memset(buffers, 0, sizeof(buffers));
+	dev.link_ready = true;
+	dev.timings.bt.width = 1920;
+	dev.timings.bt.height = 1080;
+	dev.timings.bt.interlaced = interlaced;
+	dev.regs[DMA_STATUS2] = (1920U << 16) | (interlaced ? 540 : 1080);
+	dev.regs[DMA_STATUS11] = input | FIELD_PREP(HDMIRX_TYPE_MASK, interlaced);
+	dev.regs[DMA_CONFIG1] = FIELD_PREP(DDR_STORE_FORMAT_MASK, store);
+	dev.regs[DMA_STATUS10] = HDMIRX_LOCK;
+	dev.regs[MAINUNIT_STATUS] = TMDSVALID_STABLE_ST;
+	dev.regs[CMU_STATUS] = TMDSQPCLK_LOCKED_ST;
+	hdmirx_get_pix_fmt(&dev);
+	s->hdmirx_dev = &dev;
+	s->buf_queue = queue;
+	s->pixm.pixelformat = input == HDMIRX_RGB888 ? V4L2_PIX_FMT_NV12 : V4L2_PIX_FMT_BGR24;
+	hdmirx_set_fmt(s, &s->pixm, false);
+	for (int i = 0; i < 2; i++)
+		buffers[i].vb.vb2_buf = (struct vb2_buffer){ &queue, 1, s->pixm.plane_fmt[0].sizeimage, 0 };
+	buffers[0].buff_addr[0] = 0x1000;
+	buffers[0].buff_addr[1] = 0x2000;
+	buffers[0].next = buffers + 1;
+	s->buf_head = buffers;
+}
+static void start(int result)
+{
+	assert(hdmirx_start_streaming(&queue, 2) == result);
+	assert(!dev.work_lock && !dev.stream_lock && !dev.rst_lock);
+	assert(dev.regs[DMA_CONFIG2] == (result ? 0 : 0x1000));
+	assert(dev.regs[DMA_CONFIG3] == (result ? 0 : 0x2000));
+	assert(dev.regs[DMA_CONFIG4] == (result ? 0 : 0x1e7));
+	assert(dev.regs[DMA_CONFIG6] == (result ? 0 : HDMIRX_DMA_EN));
+	for (int i = 0; i < 2; i++)
+		assert(buffers[i].vb.vb2_buf.returns == !!result);
+}
+static void avi(u8 encoding, u8 color, u8 q, u8 yq, u8 vic)
+{
+	u8 bytes[17] = {0x82, 2, 13, 0, encoding << 5, color << 6, q << 2, vic, yq << 6};
+	bytes[3] = hdmi_infoframe_checksum(bytes, sizeof(bytes));
+	dev.regs[PKTDEC_AVIIF_PH2_1] = 2 | (13 << 8);
+	for (int i = 0; i < 14; i += 4) {
+		u32 val = 0;
+		for (int j = 0; j < 4 && i+j < 14; j++)
+			val |= (u32)bytes[3+i+j] << (8*j);
+		dev.regs[PKTDEC_AVIIF_PB3_0+i] = val;
+	}
+}
+static void matrix(u32 height, u8 color, u32 expected)
+{
+	avi(HDMI_COLORSPACE_YUV422, color, 0, 0, 16);
+	dev.regs[DMA_STATUS2] = (1920U << 16) | height;
+	hdmirx_get_avi_infoframe(&dev);
+	dev.timings.bt.height = height;
+	hdmirx_set_fmt(&dev.stream, &dev.stream.pixm, false);
+	assert(dev.stream.pixm.ycbcr_enc == expected);
+}
+static void report_range(u32 expected, u32 control, u32 events)
+{
+	struct v4l2_pix_format_mplane fmt = {};
+	assert(dev.range_work.pending);
+	dev.range_work.pending = false;
+	hdmirx_range_work(&dev.range_work);
+	hdmirx_set_fmt(&dev.stream, &fmt, true);
+	assert(fmt.quantization == expected);
+	assert(dev.rgb_range == control && dev.events == events);
+}
+static void live_range(void)
+{
+	setup(HDMIRX_RGB888, STORE_RGB888, false);
+	dev.have_avi = true;
+	dev.regs[DEFRAMER_STATUS] = BIT(4);
+	avi(HDMI_COLORSPACE_RGB, 2, 1, 0, 16);
+	hdmirx_get_avi_infoframe(&dev);
+	start(0);
+	avi(HDMI_COLORSPACE_RGB, 2, 2, 0, 16);
+	hdmirx_check_range(&dev);
+	hdmirx_check_range(&dev);
+	report_range(V4L2_QUANTIZATION_FULL_RANGE, V4L2_DV_RGB_RANGE_FULL, 1);
+	hdmirx_check_range(&dev);
+	assert(!dev.range_work.pending);
+	avi(HDMI_COLORSPACE_RGB, 2, 1, 0, 31);
+	hdmirx_check_range(&dev);
+	report_range(V4L2_QUANTIZATION_FULL_RANGE, V4L2_DV_RGB_RANGE_FULL, 1);
+	avi(HDMI_COLORSPACE_RGB, 2, 1, 0, 16);
+	hdmirx_check_range(&dev);
+	dev.link_ready = false;
+	report_range(V4L2_QUANTIZATION_FULL_RANGE, V4L2_DV_RGB_RANGE_FULL, 1);
+	dev.link_ready = true;
+	hdmirx_check_range(&dev);
+	report_range(V4L2_QUANTIZATION_LIM_RANGE, V4L2_DV_RGB_RANGE_LIMITED, 2);
+	setup(HDMIRX_YUV422, STORE_YUV422_8BIT, false);
+	dev.have_avi = true;
+	dev.regs[DEFRAMER_STATUS] = BIT(4);
+	avi(HDMI_COLORSPACE_YUV422, 2, 0, 0, 16);
+	hdmirx_get_avi_infoframe(&dev);
+	start(0);
+	avi(HDMI_COLORSPACE_YUV422, 2, 0, 1, 16);
+	hdmirx_check_range(&dev);
+	report_range(V4L2_QUANTIZATION_FULL_RANGE, V4L2_DV_RGB_RANGE_AUTO, 1);
+}
+static void padded_nv24(u32 height, u32 bytes)
+{
+	struct vb2_buffer *vb = &buffers[0].vb.vb2_buf;
+	struct v4l2_pix_format_mplane trial = {};
+	setup(HDMIRX_YUV444, STORE_YUV444_8BIT, false);
+	dev.timings.bt.width = 720;
+	dev.timings.bt.height = height;
+	dev.regs[DMA_STATUS2] = (720U << 16) | height;
+	hdmirx_set_fmt(&dev.stream, &trial, true);
+	assert(trial.plane_fmt[0].bytesperline == 768);
+	assert(trial.plane_fmt[0].sizeimage == bytes);
+	hdmirx_set_fmt(&dev.stream, &dev.stream.pixm, false);
+	vb->size = (768 + 1472) * height;
+	assert(hdmirx_buf_prepare(vb) == -EINVAL);
+	vb->size = bytes - 1;
+	assert(hdmirx_buf_prepare(vb) == -EINVAL);
+	vb->size = bytes;
+	assert(hdmirx_buf_prepare(vb) == 0);
+	dev.stream.buf_head = NULL;
+	hdmirx_buf_queue(vb);
+	assert(hdmirx_start_streaming(&queue, 1) == 0);
+	assert(dev.regs[DMA_CONFIG3] == 0x1000 + 768 * height);
+}
+int main(void)
+{
+	static const struct { u32 input, store, fourcc, bytes; } modes[] = {
+		{ HDMIRX_RGB888, STORE_RGB888, V4L2_PIX_FMT_BGR24, 6220800 },
+		{ HDMIRX_YUV420, STORE_YUV420_8BIT, V4L2_PIX_FMT_NV12, 3110400 },
+		{ HDMIRX_YUV422, STORE_YUV422_8BIT, V4L2_PIX_FMT_NV16, 4147200 },
+		{ HDMIRX_YUV444, STORE_YUV444_8BIT, V4L2_PIX_FMT_NV24, 6220800 },
+	};
+	padded_nv24(480, 1105920);
+	padded_nv24(576, 1327104);
+	live_range();
+	for (unsigned i = 0; i < ARRAY_SIZE(modes); i++) {
+		setup(modes[i].input, modes[i].store, false);
+		assert(dev.stream.pixm.pixelformat == modes[i].fourcc);
+		assert(dev.stream.pixm.plane_fmt[0].sizeimage == modes[i].bytes);
+		start(0);
+	}
+	setup(HDMIRX_YUV422, STORE_YUV422_8BIT, true);
+	start(0);
+	assert(FIELD_GET(LINE_FLAG_NUM_MASK, dev.regs[DMA_CONFIG7]) == 270);
+	setup(HDMIRX_RGB888, STORE_RGB888, false);
+	new_generation = true;
+	start(-EAGAIN);
+	new_generation = false;
+	setup(HDMIRX_RGB888, STORE_RGB888, false);
+	start(0);
+	setup(HDMIRX_RGB888, STORE_RGB888, false);
+	dev.link_ready = false;
+	start(-EAGAIN);
+	setup(HDMIRX_RGB888, STORE_RGB888, false);
+	dev.clocks_off = true;
+	start(-EHOSTDOWN);
+	setup(HDMIRX_YUV420, STORE_YUV420_8BIT, false);
+	dev.regs[DMA_STATUS11] = HDMIRX_RGB888;
+	dev.regs[DMA_CONFIG1] = 0;
+	hdmirx_get_pix_fmt(&dev);
+	start(-EINVAL);
+	setup(HDMIRX_RGB888, STORE_YUV420_8BIT, false);
+	start(-EAGAIN);
+	setup(HDMIRX_RGB888, STORE_RGB888, false);
+	dev.regs[DMA_STATUS11] = HDMIRX_YUV444;
+	start(-EAGAIN);
+	setup(HDMIRX_RGB888, STORE_RGB888, false);
+	dev.regs[DMA_STATUS2]--;
+	start(-EAGAIN);
+	setup(HDMIRX_RGB888, STORE_RGB888, false);
+	dev.stream.pixm.plane_fmt[0].bytesperline--;
+	start(-EINVAL);
+	setup(HDMIRX_RGB888, STORE_RGB888, false);
+	buffers[1].vb.vb2_buf.size--;
+	start(-EINVAL);
+	setup(HDMIRX_YUV422, STORE_YUV422_8BIT, false);
+	matrix(480, HDMI_COLORIMETRY_NONE, V4L2_YCBCR_ENC_601);
+	matrix(1080, HDMI_COLORIMETRY_NONE, V4L2_YCBCR_ENC_709);
+	matrix(480, HDMI_COLORIMETRY_NONE, V4L2_YCBCR_ENC_601);
+	matrix(1080, HDMI_COLORIMETRY_ITU_601, V4L2_YCBCR_ENC_601);
+	matrix(480, HDMI_COLORIMETRY_ITU_709, V4L2_YCBCR_ENC_709);
+	puts("HDMI-RX negotiation, STREAMON, buffer return, padded NV24, matrix and live range passed");
+}
