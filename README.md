@@ -117,7 +117,7 @@ burned.
 | `0086` | [HDMI capture before signal](docs/I2S-RX-START.md) | `ceralive/` | Allow stereo profile discovery before a source connects. No audio samples are fabricated. |
 | `0087` | [Clockless RX prepare](docs/I2S-RX-START.md) | `ceralive/` | Wait for a pending clear outside the trigger before enabling receive-only DMA. |
 | `0088` | [Locked channel errors](docs/HDMIRX-CED.md) | `ceralive/` | Mark a damaged frame instead of treating an isolated channel error as a new video source. |
-| `0089` | [UVC probe timing](docs/UPSTREAM-STATUS.md#uvc-probe-timing) | `ceralive/` | Wait 100 ms before video control setup on every camera probe. Experimental, no board result. |
+| `0089` | [USB camera configuration](docs/UPSTREAM-STATUS.md#usb-camera-configuration) | `ceralive/` | Wait 50 ms after configuring a standard UVC camera, including after USB reset. No wait on driver hand-back. Untested on hardware. |
 
 Which of these have an upstream counterpart, how far along it is, and what would
 have to be true before a patch can be dropped, is tracked per patch in

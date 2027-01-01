@@ -325,7 +325,7 @@ bash "${ROOT}/tests/i2s-clock-return.sh" .
 bash "${ROOT}/tests/i2s-archived-start.sh" . "${KERNEL_TAG}"
 bash "${ROOT}/tests/typec-idle-pm.sh" drivers/usb/dwc3/core.c
 bash "${ROOT}/tests/fusb302-rx.sh" drivers/usb/typec/tcpm "${KERNEL_TAG}"
-bash "${ROOT}/tests/uvc-probe.sh" drivers/media/usb/uvc/uvc_driver.c
+bash "${ROOT}/tests/usb-camera-config.sh" .
 
 (( fail == 0 )) || exit 1
 

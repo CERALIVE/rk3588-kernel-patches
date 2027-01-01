@@ -92,4 +92,4 @@
 0086-hdmirx-clockless-open.patch
 0087-i2s-defer-clockless-rx.patch
 0088-hdmirx-locked-channel-error.patch
-0089-uvc-probe-delay.patch
+0089-usb-camera-config-delay.patch
