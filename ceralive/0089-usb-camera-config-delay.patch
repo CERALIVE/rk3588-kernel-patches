@@ -1,0 +1,105 @@
+diff --git a/Documentation/admin-guide/kernel-parameters.txt b/Documentation/admin-guide/kernel-parameters.txt
+--- a/Documentation/admin-guide/kernel-parameters.txt
++++ b/Documentation/admin-guide/kernel-parameters.txt
+@@ -8178,6 +8178,9 @@
+ 					9-bytes configuration descriptor request.
+ 					Ask for 255-bytes request instead to mirror
+ 					Windows' behavior);
++				s = USB_QUIRK_DELAY_SET_CONFIG (wait 50 ms
++					after configuration or reset restoration;
++					UVC interface matches always enable it);
+ 			Example: quirks=0781:5580:bk,0a5c:5834:gij
+ 
+ 	usbhid.mousepoll=
+diff --git a/drivers/usb/core/hub.c b/drivers/usb/core/hub.c
+--- a/drivers/usb/core/hub.c
++++ b/drivers/usb/core/hub.c
+@@ -6185,6 +6185,7 @@ static int usb_reset_and_verify_device(struct usb_device *udev)
+ 	struct usb_host_bos		*bos;
+ 	int				i, j, ret = 0;
+ 	int				port1 = udev->portnum;
++	u32				delay = udev->quirks & USB_QUIRK_DELAY_SET_CONFIG;
+ 
+ 	if (udev->state == USB_STATE_NOTATTACHED ||
+ 			udev->state == USB_STATE_SUSPENDED) {
+@@ -6235,6 +6236,9 @@ static int usb_reset_and_verify_device(struct usb_device *udev)
+ 		goto re_enumerate;
+ 	}
+ 
++	/* hub_port_init() redetected device quirks, not interface quirks. */
++	udev->quirks |= delay;
++
+ 	/* Restore the device's previous configuration */
+ 	if (!udev->actconfig)
+ 		goto done;
+@@ -6273,6 +6277,8 @@ static int usb_reset_and_verify_device(struct usb_device *udev)
+ 	}
+ 	mutex_unlock(hcd->bandwidth_mutex);
+ 	usb_set_device_state(udev, USB_STATE_CONFIGURED);
++	if (udev->quirks & USB_QUIRK_DELAY_SET_CONFIG)
++		msleep(USB_SET_CONFIG_DELAY);
+ 
+ 	/* Put interfaces back into the same altsettings as before.
+ 	 * Don't bother to send the Set-Interface request for interfaces
+diff --git a/drivers/usb/core/message.c b/drivers/usb/core/message.c
+--- a/drivers/usb/core/message.c
++++ b/drivers/usb/core/message.c
+@@ -2234,6 +2234,8 @@ int usb_set_configuration(struct usb_device *dev, int configuration)
+ 		return ret;
+ 	}
+ 	usb_set_device_state(dev, USB_STATE_CONFIGURED);
++	if (dev->quirks & USB_QUIRK_DELAY_SET_CONFIG)
++		msleep(USB_SET_CONFIG_DELAY);
+ 
+ 	if (cp->string == NULL &&
+ 			!(dev->quirks & USB_QUIRK_CONFIG_INTF_STRINGS))
+diff --git a/drivers/usb/core/quirks.c b/drivers/usb/core/quirks.c
+--- a/drivers/usb/core/quirks.c
++++ b/drivers/usb/core/quirks.c
+@@ -146,6 +146,9 @@ static int quirks_param_set(const char *value, const struct kernel_param *kp)
+ 			case 'r':
+ 				flags |= USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE;
+ 				break;
++			case 's':
++				flags |= USB_QUIRK_DELAY_SET_CONFIG;
++				break;
+ 			/* Ignore unrecognized flag characters */
+ 			}
+ 		}
+@@ -628,6 +631,12 @@ static const struct usb_device_id usb_quirk_list[] = {
+ };
+ 
+ static const struct usb_device_id usb_interface_quirk_list[] = {
++	/* Some UVC cameras cannot handle class requests immediately. */
++	{ USB_INTERFACE_INFO(USB_CLASS_VIDEO, 1, 0),
++	  .driver_info = USB_QUIRK_DELAY_SET_CONFIG },
++	{ USB_INTERFACE_INFO(USB_CLASS_VIDEO, 1, 1),
++	  .driver_info = USB_QUIRK_DELAY_SET_CONFIG },
++
+ 	/* Logitech UVC Cameras */
+ 	{ USB_VENDOR_AND_INTERFACE_INFO(0x046d, USB_CLASS_VIDEO, 1, 0),
+ 	  .driver_info = USB_QUIRK_RESET_RESUME },
+diff --git a/drivers/usb/core/usb.h b/drivers/usb/core/usb.h
+--- a/drivers/usb/core/usb.h
++++ b/drivers/usb/core/usb.h
+@@ -11,6 +11,9 @@ struct usb_dev_state;
+ 
+ /* Functions local to drivers/usb/core/ */
+ 
++/* Firmware settling time in ms, not a USB protocol requirement. */
++#define USB_SET_CONFIG_DELAY	50
++
+ extern int usb_create_sysfs_dev_files(struct usb_device *dev);
+ extern void usb_remove_sysfs_dev_files(struct usb_device *dev);
+ extern void usb_create_sysfs_intf_files(struct usb_interface *intf);
+diff --git a/include/linux/usb/quirks.h b/include/linux/usb/quirks.h
+--- a/include/linux/usb/quirks.h
++++ b/include/linux/usb/quirks.h
+@@ -84,4 +84,7 @@
+ /* Use a 255 bytes config descriptor request mirroring windows behavior */
+ #define USB_QUIRK_WINDOWS_CONFIG_REQ_SIZE	BIT(19)
+ 
++/* Device needs time after SET_CONFIGURATION before class requests. */
++#define USB_QUIRK_DELAY_SET_CONFIG		BIT(20)
++
+ #endif /* __LINUX_USB_QUIRKS_H */

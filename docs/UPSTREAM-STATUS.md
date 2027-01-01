@@ -13,6 +13,8 @@ colorimetry, and the HDMI-RX audio v4 backport plus its four first-party deltas
 `0084` handles HDMI audio return on retained capture (2026-12-30, local source comparison).
 `0085` backports the mainline I2S pending-clear fix (2026-12-30).
 `0086` and `0087` allow probing before the external clock starts (2026-12-30).
+`0088` handles isolated HDMI channel errors (2026-12-31).
+`0089` tests a USB camera configuration delay (2027-01-01).
 **Previous full sweep:** 2026-08-08, at the `v7.1.7` base.
 **Collabora window check, 2026-09-06 (2026-08-29 → 2026-09-06):** the
 `notes-for-rockchip-3588` GitLab commit API listed ten commits in the window and
@@ -182,7 +184,7 @@ a verified row from a skipped one.
 
 ## Current series members
 
-The active series now has 67 members across 87 slots. Ten standalone-rkvenc
+The active series now has 69 members across 89 slots. Ten standalone-rkvenc
 members moved byte-unchanged to `retired/` after `rk3588-media-island v2026.9.0`
 re-expressed their intent as maintained source and permanent tests. The nine
 island rows name the release components; their exact tag, commit and asset digest
@@ -260,7 +262,46 @@ are enforced in `scripts/build-series.py` and independently byte-verified by
 | `0086` Audio before link | `ceralive/` | `first-party-no-upstream` | Retire when the receiver accepts a disconnected probe and starts retained capture on lock | 2026-12-30 | Local v7.2 comparison. Retains 0047 shutdown guarantees |
 | `0087` Deferred RX | `ceralive/` | `first-party-no-upstream` | Retire when a receive-only consumer can prepare without a clock and safely start after clear | 2026-12-30 | Local v7.2 comparison against 0085 |
 | `0088` Locked channel errors | `ceralive/` | `first-party-no-upstream` | Retire when isolated CED errors mark the buffer without restarting a locked receiver | 2026-12-31 | Applied driver and local v7.2 comparison |
+| `0089` USB camera configuration delay | `ceralive/` | `first-party-no-upstream` | Remove or replace when upstream accepts a fix or a USB trace of the Pocket 3 hang shows another cause or that the wait does not help | 2027-01-01 | [Technical debt, no board result](#usb-camera-configuration) |
 <!-- current-series: end -->
+
+## USB camera configuration
+
+Last checked: 2027-01-01. No accepted general equivalent found.
+
+| Candidate | Decision | Reason |
+|---|---|---|
+| [Mainline USB core](https://github.com/torvalds/linux/tree/4282ca8931bb8199f569bb2bb46752b22b6b31f4/drivers/usb/core) | OUT | Neither initial configuration nor reset restoration pauses for UVC cameras. |
+| [Lynne's Panasonic v2](https://lore.kernel.org/r/20261221100123.47831-1-dev@lynne.ee) | OUT | Proposed quirk for two Panasonic models only. No posting imported. |
+
+**Technical debt.** This workaround is untested on hardware. We chose 50 ms;
+USB does not require this pause. Do not submit it upstream. Andres must test
+the change and write his own patch first.
+
+USB core waits once after successful configuration or reset restoration,
+before interface drivers run. Standard VideoControl interfaces with protocol
+0 or 1 select the delay. Vendor-specific cameras may not match. There is no
+added wait on a normal libuvc hand-back. See the [reset and matching rules](REBASE-v7.2.md#usb-camera-configuration).
+
+Others reported that early requests hung the Panasonic DC-S1M2 and DC-S1RM2.
+On ROCK the DJI Pocket 3 returned on USB after hub power cuts, including one
+lasting over 20 seconds. Its first video query timed out and no video node
+appeared. We have no USB trace of our hang, so we only suspect the same
+cause. We know of no other affected cameras and don't know whether waiting
+helps the Pocket.
+
+Remove or replace `0089` when upstream accepts a fix or a USB trace of the
+Pocket 3 hang shows a different cause or that the wait does not help.
+The wait is not a recovery mechanism.
+The applied-tree fixture checks ordering and requested delay, not USB timing.
+
+For a later authorized test image, compare USB control traces with stock on
+normal reconnects and an approved USB reset. Verify the pause on both paths
+and no added wait on hand-back. Measure configuration to first class request, reply time
+and first picture. Check video, microphone and repeated starts and stops on
+the Pocket and another webcam. Do not provoke a hang with short cuts. If one
+occurs, stop and save the trace and kernel log before recovery. A few clean
+returns cannot establish prevention.
 
 ## FUSB302 screening
 

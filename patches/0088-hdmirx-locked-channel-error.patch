@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <Andres.cera@hotmail.com>
 Date: Thu, 31 Dec 2026 12:00:00 +0000
-Subject: [PATCH 88/88] media: synopsys: hdmirx: flag locked channel errors on captured frames
+Subject: [PATCH 88/89] media: synopsys: hdmirx: flag locked channel errors on captured frames
 
 A channel error threshold interrupt is not a change of video mode.
 Keep capture running when all three locks hold and report the

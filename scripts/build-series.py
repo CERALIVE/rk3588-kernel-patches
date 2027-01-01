@@ -117,7 +117,7 @@ ISLAND_TAG_RE = re.compile(r"^v[0-9]{4}\.[0-9]+\.[0-9]+$")
 # subject counts slots. The audio v4 migration takes 0042-0049, and the pmdomain
 # idle-request unwind takes 0050, and the hdmirx no-signal log level 0051.
 # Type-C: default Rp, idle PM and the FUSB302 RX backport with local bookends.
-SERIES_TOTAL = 88
+SERIES_TOTAL = 89
 ISLAND_ORDINAL_OFFSET = 30
 
 DS_STORE_RE = re.compile(r"^Binary files .*\.DS_Store .* differ$")
@@ -1824,6 +1824,41 @@ SERIES += (
             "A channel error threshold interrupt is not a change of video mode.",
             "Keep capture running when all three locks hold and report the",
             "damaged frame at DMA idle. Recover loss of lock or sustained errors.",
+        ),
+    ),
+    Patch(
+        filename="0089-usb-camera-config-delay.patch",
+        ordinal=89,
+        subject="usb: core: wait 50 ms after configuring a UVC camera",
+        provenance=NULL_OID,
+        author="Andres Cera <Andres.cera@hotmail.com>",
+        date="Fri, 1 Jan 2027 00:00:00 +0000",
+        origin=CERALIVE,
+        rationale=(
+            "A DJI Pocket 3 returned on USB after hub power cuts, including",
+            "one of more than 20 seconds, but its first GET_INFO timed out.",
+            "Probe failed before userspace could open a video node.",
+            "",
+            "Others reported early requests hanging two Panasonic models:",
+            "DC-S1M2 and DC-S1RM2. We only suspect this on the Pocket 3.",
+            "We have no USB trace of our hang and know of no other cameras",
+            "with this problem. We don't know whether waiting helps the Pocket.",
+            "",
+            "Pause once after successful configuration, before any interface",
+            "driver starts. On reset, preserve only the delay bit across quirk",
+            "detection and wait after restoring the configuration. Returning",
+            "the camera from libuvc does not configure it again.",
+            "",
+            "Technical debt: we chose 50 ms for standard VideoControl devices.",
+            "USB does not require this pause. This change is untested on",
+            "hardware. No upstream submission until Andres tests the change",
+            "and writes his own patch.",
+            "",
+            "Remove or replace it when upstream accepts a fix or a USB trace",
+            "of the Pocket 3 hang shows a different cause or that the wait",
+            "does not help.",
+            "",
+            "Link: https://lore.kernel.org/r/20261221100123.47831-1-dev@lynne.ee",
         ),
     ),
 )

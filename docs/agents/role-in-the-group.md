@@ -5,11 +5,11 @@
 Holds the **mainline-track RK3588 kernel patch series** for CeraLive: the
 `rk3588-media-island` release series, HDMI-RX fixes, a `system-uncached` dma-heap,
 ten **unmerged lore postings**, merged FUSB302 and I2S backports,
-and board Type-C policy patches,
+board Type-C policy patches and an experimental USB camera configuration delay,
 assembled as one `git am` mailbox series pinned to an exact kernel tag.
 
-The base is **`v7.2`**. **68 members are active across
-88 slots**. `0004` was never published, and nineteen retired ordinals stay
+The base is **`v7.2`**. **69 members are active across
+89 slots**. `0004` was never published, and nineteen retired ordinals stay
 burned. Evidence from `v7.1.7` is historical. See the README for the
 Type-C port 0 qualification limits.
 

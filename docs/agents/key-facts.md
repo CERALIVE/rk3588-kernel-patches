@@ -238,7 +238,8 @@ changes (`0060` through `0062`) and audio reconnect and resume fixes
 `0073`), plus audio, buffer, startup, link, lifetime and format fixes (`0074`
 through `0082`), retired `0083`, retained capture recovery (`0084`) and
 pending clear handling (`0085`) and clockless open (`0086`, `0087`),
-and isolated channel-error handling (`0088`), that yields **68 active members across 88 slots**.
+isolated channel-error handling (`0088`) and USB camera configuration timing (`0089`),
+that yields **69 active members across 89 slots**.
 `SERIES_TOTAL` is the slot ceiling, never the
 member count, and retirement never shrinks it.
 

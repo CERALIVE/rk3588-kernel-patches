@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andres Cera <andres.cera@hotmail.com>
 Date: Mon, 28 Dec 2026 10:30:00 +0000
-Subject: [PATCH 65/88] media: synopsys: hdmirx: use a fresh audio rate on reconnect
+Subject: [PATCH 65/89] media: synopsys: hdmirx: use a fresh audio rate on reconnect
 
 An open capture used the old source rate until the first worker
 tick even when the new rate was available. Clear the ACR receipt

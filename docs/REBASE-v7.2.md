@@ -1,5 +1,26 @@
 # Rebase ledger — CeraLive target `v7.1.7` → `v7.2`
 
+## USB camera configuration
+
+January 1, 2027. First-party draft `0089` keeps the intended pause before
+camera class requests but replaces the 100 ms sleep in `uvc_probe()`.
+
+* `include/linux/usb/quirks.h` and `drivers/usb/core/usb.h`: reserve bit 20
+  and name the chosen 50 ms interval. USB does not require a host pause.
+* `quirks.c` and `kernel-parameters.txt`: add `s` for explicit matches and
+  select VideoControl protocols 0 and 1 automatically. The interface table
+  runs after device flags, so `s` cannot turn off an interface match.
+* `message.c`: wait after successful configuration, not after a failed
+  request, unconfiguration or simple rebind.
+* `hub.c`: save only the delay bit before port initialization. Restore it
+  after verifying the descriptors, even if the device is unconfigured.
+  Wait only when restoring a configuration succeeds. Replaying the whole
+  interface table could restore a Logitech flag cleared by uvcvideo.
+
+`tests/usb-camera-config.sh` replaces the per-probe expectation with one
+pause per configuration or reset restoration and none on driver hand-back.
+This does not change `usb_reset_configuration()` or plain resume.
+
 ## HDMI receiver lifetime and delivery
 
 First-party changes, December 28, 2026. Each is a separate source patch.
